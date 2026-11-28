@@ -367,11 +367,13 @@ export interface Share {
   call_start: string | null; agent_ext: string | null;
   status: ChatStatus; archived_at: string | null; closed_at: string | null;
   first_reply_at: string | null; deadline: string; reply_state: ShareReplyState;   // 24 h to reply (KPI)
+  kind: "share" | "ask";        // ask = the agent asked the supervisor on 114 (from = that supervisor); no KPI
   last: { text: string; at: string; who: string; agent: boolean } | null; last_at: string;
   unread: number;               // messages from the other side not read yet
   messages?: ChatMessage[];     // only when one chat is opened
 }
-export type ShareReplyState = "pending" | "on_time" | "late" | "missing" | "old";   // old = sent before the 24 h rule
+export type ShareReplyState = "pending" | "on_time" | "late" | "missing" | "old"   // old = sent before the 24 h rule
+  | "ask_waiting" | "ask_answered";      // an agent's question: the agent wrote last / the supervisor answered
 export interface ShareList { items: Share[]; truncated: boolean; open: number; unread: number }
 export interface ShareFilters { box: "open" | "archive"; agent?: string; from?: string; to?: string }
 export interface ShareKpiBucket { due: number; on_time: number; late: number; missing: number; rate: number | null }
@@ -560,6 +562,7 @@ export const api = {
   share: (id: number, to_user_id: number, note: string) =>
     send<Share>("POST", `/api/calls/${id}/shares`, { to_user_id, note }),
   unshare: (id: number) => send<{ ok: true }>("DELETE", `/api/shares/${id}`),
+  ask: (id: number, text: string) => send<Share>("POST", `/api/calls/${id}/ask`, { text }),   // agent -> supervisor 114
   users: () => get<AppUserRow[]>("/api/admin/users"),
   createUser: (username: string, role: string, ext: string | null) =>
     send<AppUserRow & { password: string }>("POST", "/api/admin/users", { username, role, ext }),

@@ -58,7 +58,8 @@ def kpi(s: Session, lo: datetime, hi: datetime, exts: list[str], now: datetime |
     out["since"] = since.astimezone(RIYADH).date().isoformat() if since else None
     lo = max(lo, since) if since else lo
     stmt = (select(CallShare, AppUser.ext).join(AppUser, AppUser.id == CallShare.to_user_id)
-            .where(CallShare.created_at >= lo, CallShare.created_at < hi, AppUser.ext.in_(exts)))
+            .where(CallShare.created_at >= lo, CallShare.created_at < hi, AppUser.ext.in_(exts),
+                   CallShare.kind == "share"))       # an agent's own question to the supervisor is no KPI
     for sh, ext in s.execute(stmt):
         st = reply_state(sh, now)
         if st == "pending":

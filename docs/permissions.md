@@ -66,6 +66,9 @@ R = read, W = write. "own" = only calls of the agent's own extension.
 | GET /api/chats (`box=open\|archive`, `from`/`to`, `agent`), GET /api/chats/{id} (marks read) | shared-call chats (spec 2026-11-25-share-chat) | R (all, not closed) | R (all, not closed) | R (own open chats; no archive) |
 | POST /api/chats/{id}/messages | write in a chat (staff writing in an archived chat reopens it) | W | W | W (own open chats) |
 | POST /api/chats/{id}/archive\|close\|reopen | archive (can reopen) / close (gone for both sides, still in the 24 h KPI) / reopen | W | W | ❌ |
+| POST /api/calls/{id}/ask | the call's agent asks the supervisor on ext 114 (`ASK_SUPERVISOR_EXT`) how to fill the ticket: a chat (kind `ask`) only the staff account on that ext sees; no KPI; the form deadline is unchanged; it opens no recording for the agent; max 10 open questions per agent, one per call | ❌ | ❌ | W own call |
+| (ask chats in GET/POST /api/chats…, GET /api/calls/{id}/shares, DELETE /api/shares/{id}) | an agent's question | only if the account is on ext 114 | only the account on ext 114 (a new account on 114 takes over the open ones) | own open ones |
+| (opening a call from a chat) | the chat panel, then the follow-up box: staff now also see the form when they open a call from any chat | R/W | R/W | own call only |
 | GET /api/forwards, /api/forwards/{id}, /api/kpi/forwards | forwards page | R | R | ❌ |
 | POST /api/forwards/{id}/decide | close a forwarded problem: pick who in the chain solved it (KPI point); the worker closes the ticket(s) in the ERP | W | W | ❌ |
 | POST /api/forwards/{id}/closed-by-hand | mark a ticket our worker could not close as "closed there by hand" (leaves "needs action now") | W | W | ❌ |

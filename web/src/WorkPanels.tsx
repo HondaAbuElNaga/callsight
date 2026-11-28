@@ -3,7 +3,7 @@ import { useEffect, useState, type FormEvent, type KeyboardEvent, type ReactNode
 import {
   api, OPEN_CHAT, Refused, Unauthorized,
   type AgentSummary, type CallShares, type Forward, type ForwardOption, type FollowupIn, type FollowupView,
-  type HistoryEntry, type Me, type NoteIn, type Person, type StudentLookup, type TrackerItem,
+  type HistoryEntry, type Me, type NoteIn, type Person, type Share, type StudentLookup, type TrackerItem,
 } from "./api";
 import {
   CALLBACK_LABEL, HOP_LEVEL, HOP_RESULT, PROOF_REASON, PRIORITIES, PRIORITY_CLASS, PRIORITY_LABEL, STEP_CLASS, type Priority, STEP_LABEL, STEP_NEXT, earlyText, formatDateTime, ringText,
@@ -437,6 +437,7 @@ export function FollowupPanel({ callId, me, onExpired }: { callId: number; me: M
     <section className={`panel work step-${STEP_CLASS[view.step]}`}>
       <h3>متابعة المكالمة <span className={`state ${STEP_CLASS[view.step]}`}>{STEP_LABEL[view.step]}</span>
         {view.round > 1 && <span className="muted small"> · الجولة {view.round}</span>}</h3>
+      {!staff && (view.can_edit || noteStep) && <AskBox callId={callId} onExpired={onExpired} />}
       {next && <p className="next-action">{staff ? "المطلوب من الموظف" : "المطلوب منك"}: <b>{next}</b></p>}
       {staff && view.history.length === 0 && <p className="muted small">لم يعبّئ الموظف النموذج بعد.</p>}
       {(view.step === "required" || view.step === "overdue") &&
@@ -501,6 +502,61 @@ export function FollowupPanel({ callId, me, onExpired }: { callId: number; me: M
   );
 }
 
+// ---------- ask the supervisor (user 2026-11-28) ----------
+// The agent doesn't know how to fill this call's ticket: the question goes to the supervisor on 114 as a popup chat
+// (ChatDock). The supervisor answers there, opens the call, can share it and closes the chat.
+
+function AskBox({ callId, onExpired }: { callId: number; onExpired: () => void }) {
+  const [ask, setAsk] = useState<Share | null | undefined>(undefined);    // undefined = still loading
+  const [writing, setWriting] = useState(false);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const fail = useFail(onExpired, setError);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {     // every 20 s while visible (like the chat popup): answered / closed shows without a reload
+    const t = setInterval(() => { if (document.visibilityState === "visible") setTick((n) => n + 1); }, 20_000);
+    return () => clearInterval(t);
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    api.callShares(callId).then((d) => alive && setAsk(d.items.find((i) => i.kind === "ask") ?? null))
+      .catch((e) => { if (!alive) return; setAsk((a) => a ?? null); if (e instanceof Unauthorized) onExpired(); });
+    return () => { alive = false; };
+    /* eslint-disable-next-line */ }, [callId, tick]);
+  if (ask === undefined) return null;
+  const openChat = (id: number) => window.dispatchEvent(new CustomEvent(OPEN_CHAT, { detail: id }));
+  const send = async () => {
+    const t = text.trim();
+    if (!t || busy) return;
+    setError(""); setBusy(true);
+    try { const d = await api.ask(callId, t); setAsk(d); setWriting(false); setText(""); openChat(d.id); }
+    catch (e) { fail(e); } finally { setBusy(false); }
+  };
+  if (ask) return (
+    <p className="small">سؤالك للمشرف: <span className={`state ${ask.reply_state === "ask_answered" ? "ok" : "warn"}`}>
+      {ask.reply_state === "ask_answered" ? "ردّ المشرف" : "ينتظر الرد"}</span>{" "}
+      <button type="button" className="link" onClick={() => openChat(ask.id)}>فتح المحادثة</button></p>
+  );
+  if (!writing) return (
+    <p className="small"><button type="button" className="small" onClick={() => setWriting(true)}>اسأل المشرف</button>
+      {" "}<span className="muted">لا تعرف كيف تعبّئ النموذج؟ يصل سؤالك للمشرف ويرى المكالمة كاملة.</span></p>
+  );
+  return (
+    <div className="form ask-box">
+      <label>سؤالك للمشرف
+        <textarea value={text} maxLength={1000} rows={2} autoFocus placeholder="مثال: العميل يريد … ولا أعرف ماذا أختار"
+          onChange={(e) => setText(e.target.value)} /></label>
+      <p className="muted small">موعد تعبئة النموذج لا يتغيّر أثناء انتظار الرد.</p>
+      <div className="row">
+        <button type="button" className="primary" disabled={busy || !text.trim()} onClick={send}>إرسال للمشرف</button>
+        <button type="button" onClick={() => { setWriting(false); setError(""); }}>إلغاء</button>
+      </div>
+      {error && <div className="error">{error}</div>}
+    </div>
+  );
+}
+
 function lockText(reason: string): string {
   if (reason.startsWith("after the form deadline")) return "انتهى وقت التعبئة";
   if (reason.startsWith("the callback time")) return "مرّ وقت معاودة الاتصال";
@@ -555,11 +611,11 @@ export function SharePanel({ callId, me, onExpired }: { callId: number; me: Me; 
       {d.items.map((s) => (
         <div key={s.id} className="share">
           <p className="muted small">
-            إلى {s.to} · {formatDateTime(s.created_at)} · {s.status === "archived" ? "في الأرشيف" : "مفتوحة"}
+            {s.kind === "ask" ? `سؤال من ${s.to}` : `إلى ${s.to}`} · {formatDateTime(s.created_at)} · {s.status === "archived" ? "في الأرشيف" : "مفتوحة"}
             {s.unread > 0 && <> · <b>{s.unread} رسالة جديدة</b></>}
             <button type="button" className="link" onClick={() => openChat(s.id)}>فتح المحادثة</button>
-            <button type="button" className="link danger" title="للمشاركة بالخطأ فقط: تُحذف ولا تُحتسب في مؤشرات الأداء. لإنهاء المحادثة استخدم «إغلاق المحادثة»."
-              onClick={() => api.unshare(s.id).then(reload).catch(fail)}>حذف (أُرسلت بالخطأ)</button>
+            {s.kind === "share" && <button type="button" className="link danger" title="للمشاركة بالخطأ فقط: تُحذف ولا تُحتسب في مؤشرات الأداء. لإنهاء المحادثة استخدم «إغلاق المحادثة»."
+              onClick={() => api.unshare(s.id).then(reload).catch(fail)}>حذف (أُرسلت بالخطأ)</button>}
           </p>
         </div>
       ))}

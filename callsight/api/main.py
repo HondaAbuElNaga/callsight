@@ -66,6 +66,8 @@ class ApiConfig:
     training_lookup: Callable[[str], list[dict]] | None = None
     # rules page (spec 2026-11-17-rules-editor): queue the flag re-check of the last N days on the worker
     rules_recheck: Callable[[int], None] | None = None
+    # ask the supervisor (user 2026-11-28): the agent's question goes to the active supervisor/admin with this ext
+    ask_ext: str = "114"
 
 
 class LoginIn(BaseModel):
@@ -671,7 +673,8 @@ def _app_from_env() -> FastAPI:
         listen_enabled=lambda: os.getenv("LISTEN_ENABLED", "false").strip().lower() in ("1", "true", "yes"),
         listen_client=lambda: _listen_adapter(), live_lookup=_live_lookup_from_env(),
         delete_backup_copy=_send_backup_delete, forward_enabled=_forward_enabled, forward_send=_send_forward,
-        training_lookup=_training_lookup_from_env(), rules_recheck=_send_rules_recheck))
+        training_lookup=_training_lookup_from_env(), rules_recheck=_send_rules_recheck,
+        ask_ext=os.getenv("ASK_SUPERVISOR_EXT", "114").strip() or "114"))
 
 
 def _forward_enabled() -> bool:

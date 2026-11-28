@@ -36,6 +36,7 @@ AGENT_ALLOWED = {
     # spec 2026-11-25-share-chat: own open chats, read + write
     ("GET", "/api/chats"), ("GET", "/api/chats/{share_id}"), ("POST", "/api/chats/{share_id}/messages"),
     ("GET", "/api/calls/{call_id}/summary"),
+    ("POST", "/api/calls/{call_id}/ask"),      # the call's agent asks the supervisor on 114 (user 2026-11-28)
 }
 STAFF_ONLY = {
     ("GET", "/api/calls"), ("GET", "/api/calls/summary"),   # the call list: staff only (cleanup 2026-11-18)

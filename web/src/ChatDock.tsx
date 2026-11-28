@@ -13,7 +13,14 @@ const REPLY_MIN = 10;     // same as the server (api/work.py REPLY_MIN)
 const STATE: Record<ShareReplyState, [string, string]> = {
   pending: ["لم يتم الرد بعد", "warn"], on_time: ["تم الرد في الوقت", "ok"], late: ["تم الرد متأخراً", "bad"],
   missing: ["لم يتم الرد خلال 24 ساعة", "bad"], old: ["قبل تطبيق مهلة 24 ساعة", "off"],
+  ask_waiting: ["سؤال ينتظر رد المشرف", "warn"], ask_answered: ["ردّ المشرف", "ok"],
 };
+
+// who the chat is with, as the list and the header show it
+function title(i: Share, staff: boolean): string {
+  if (i.kind === "ask") return staff ? `سؤال من ${i.to}` : `سؤالك إلى ${i.from}`;
+  return staff ? `إلى ${i.to}` : `من ${i.from}`;
+}
 
 function monthAgo(): string {
   const [y, m, d] = riyadhToday().split("-").map(Number);
@@ -178,7 +185,7 @@ function ChatList({ staff, open, tick, onPick, onClose, onFail }:
               <button type="button" className={i.unread > 0 ? "unread" : undefined} onClick={() => onPick(i.id)}>
                 <span className="line">
                   {i.unread > 0 && <span className="chat-dot" aria-hidden />}
-                  <b>{staff ? i.to : i.from}</b>
+                  <b>{i.kind === "ask" ? title(i, staff) : staff ? i.to : i.from}</b>
                   <span className="muted small">{formatDateTime(i.last_at)}</span>
                 </span>
                 <span className="chat-snippet">{i.last ? `${i.last.who}: ${i.last.text}` : ""}</span>
@@ -186,7 +193,7 @@ function ChatList({ staff, open, tick, onPick, onClose, onFail }:
                   {i.unread > 0
                     ? <span className="chat-badge">{i.unread} {i.unread === 1 ? "رسالة جديدة" : "رسائل جديدة"}</span>
                     : <span className="chat-read">✓✓ مقروءة</span>}
-                  {staff && !i.seen_at && <span className="chat-pill">لم يفتحها الموظف</span>}
+                  {staff && i.kind === "share" && !i.seen_at && <span className="chat-pill">لم يفتحها الموظف</span>}
                   <span className={`state ${tone}`}>{label}</span>
                 </span>
                 <span className="muted small">مكالمة {i.call_start ? formatDateTime(i.call_start) : "–"}</span>
@@ -230,13 +237,13 @@ function ChatView({ chat, staff, onBack, onClose, onCall, onChanged, onGone, onF
 
   const [label, tone] = STATE[chat.reply_state];
   const t = text.trim();
-  const firstShort = !staff && !chat.first_reply_at && t.length > 0 && t.length < REPLY_MIN;
+  const firstShort = !staff && chat.kind === "share" && !chat.first_reply_at && t.length > 0 && t.length < REPLY_MIN;
   return (
     <>
       <header className="chat-head">
         <button type="button" className="link" onClick={onBack} aria-label="كل المحادثات">→</button>
         <span className="grow">
-          <b>{staff ? `إلى ${chat.to}` : `من ${chat.from}`}</b>
+          <b>{title(chat, staff)}</b>
           <span className="muted small"> · مكالمة {chat.call_start ? formatDateTime(chat.call_start) : "–"}</span>
         </span>
         <button type="button" className="link" onClick={onClose} aria-label="إغلاق النافذة">✕</button>
@@ -245,7 +252,7 @@ function ChatView({ chat, staff, onBack, onClose, onCall, onChanged, onGone, onF
         <button type="button" className="small" onClick={onCall}>فتح المكالمة</button>
         <span className={`state ${tone}`}>{label}</span>
         {chat.reply_state === "pending" && <span className="muted small">{left(chat.deadline)}</span>}
-        {staff && <span className="muted small">{chat.seen_at ? `فتحها ${formatDateTime(chat.seen_at)}` : "لم يفتحها الموظف"}</span>}
+        {staff && chat.kind === "share" && <span className="muted small">{chat.seen_at ? `فتحها ${formatDateTime(chat.seen_at)}` : "لم يفتحها الموظف"}</span>}
       </div>
       <div className="chat-msgs">
         {chat.messages?.map((m) => (
@@ -263,12 +270,13 @@ function ChatView({ chat, staff, onBack, onClose, onCall, onChanged, onGone, onF
         </div>
       )}
       <div className="chat-input">
-        <textarea value={text} maxLength={1000} rows={2} placeholder={staff ? "اكتب رسالة للموظف" : "اكتب ردّك على المشرف"}
+        <textarea value={text} maxLength={1000} rows={2} placeholder={staff ? (chat.kind === "ask" ? "اكتب للموظف كيف يعبّئ النموذج" : "اكتب رسالة للموظف")
+          : chat.kind === "ask" ? "اكتب للمشرف" : "اكتب ردّك على المشرف"}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); say(); } }} />
         <button type="button" className="primary" disabled={busy || !t} onClick={say}>إرسال</button>
       </div>
-      {!staff && !chat.first_reply_at && (
+      {!staff && chat.kind === "share" && !chat.first_reply_at && (
         <p className={`small ${firstShort ? "state warn" : "muted"}`}>
           ردّك الأول خلال 24 ساعة من الإرسال يُحتسب في تقييمك ({REPLY_MIN} أحرف على الأقل).</p>
       )}

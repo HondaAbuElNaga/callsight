@@ -24,7 +24,7 @@ interface Props {
   onOpened?: () => void;           // called once openCallId was used (so it never reopens later)
   detailOnly?: boolean;            // agents: no call list, only the opened call (their home is the follow-ups page)
   embedded?: boolean;              // inside the follow-ups page: no page header, only the side panel (+ player)
-  fromShare?: boolean;             // opened from a shared-call chat: no follow-up form
+  fromShare?: boolean;             // opened from a chat: the chat panel first, then the follow-up box (if any)
 }
 
 // A function, not a constant: the page may stay open past midnight.
@@ -270,9 +270,10 @@ export function CallsPage({ me, onLogout, onExpired, onGoldset, onKpi, onHealth,
       {detail && (
         <DetailPanel call={detail} onClose={() => { setDetail(null); if (detailOnly) onFollowups?.(); }} onPlay={() => { setSeek(null); setPlaying(detail); }}>
           {/* the follow-up box first: it says what the agent must do next (follow-up stages spec, fix I) */}
-          {fromShare
-            ? <SharePanel key={`sh${detail.id}`} callId={detail.id} me={me} onExpired={onExpired} />
-            : <FollowupPanel key={`f${detail.id}`} callId={detail.id} me={me} onExpired={onExpired} />}
+          {/* from a chat: the chat panel first; the follow-up box too (the supervisor sees how the form stands,
+              an agent's own call keeps its form; a colleague's shared call shows none) */}
+          {fromShare && <SharePanel key={`sh${detail.id}`} callId={detail.id} me={me} onExpired={onExpired} />}
+          <FollowupPanel key={`f${detail.id}`} callId={detail.id} me={me} onExpired={onExpired} />
           {!canSearchText && <AgentSummaryPanel key={`s${detail.id}`} callId={detail.id} onExpired={onExpired} />}
           {!fromShare && <SharePanel key={`sh${detail.id}`} callId={detail.id} me={me} onExpired={onExpired} />}
           {canSearchText && (   /* admin + supervisor only: agents see the summary only (agent-supervisor decision 1) */

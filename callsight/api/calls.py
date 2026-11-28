@@ -150,7 +150,9 @@ def is_shared_with(session: Session, call_id: int, scope: Scope) -> bool:
     if scope.everything or not scope.agent_ext or not scope.user_id:
         return False
     return session.scalar(select(CallShare.id).where(CallShare.call_id == call_id, CallShare.status == "open",
-                                                     CallShare.to_user_id == scope.user_id).limit(1)) is not None
+                                                     CallShare.to_user_id == scope.user_id,
+                                                     CallShare.kind == "share")   # an agent's own question to the
+                                                     .limit(1)) is not None       # supervisor opens nothing new
 
 
 def may_hear(session: Session, call: Call, scope: Scope) -> bool:

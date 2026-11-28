@@ -101,7 +101,8 @@ def open_work(session: Session, teams=None):
                                ~hop_solved)
     conds = [form_open,
              exists().where(ForwardHop.call_id == Call.id, ForwardHop.result.in_(("open", "pending"))),
-             exists().where(CallShare.call_id == Call.id, CallShare.status != "closed")]   # spec 2026-11-25-share-chat
+             exists().where(CallShare.call_id == Call.id, CallShare.status != "closed",    # spec 2026-11-25-share-chat
+                            CallShare.kind == "share")]   # an agent's question (0033) never holds content
     start = fu.get_setting(session, fu.SETTING_START)
     if teams is not None and start is not None and teams.ext_team:
         conds.append(and_(*fu.needed_conditions(sorted(teams.ext_team), start),

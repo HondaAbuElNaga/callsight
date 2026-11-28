@@ -711,6 +711,9 @@ class CallShare(Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     agent_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))   # the agent read up to here
     staff_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))   # any supervisor/admin did
+    # migration 0033: 'share' = a supervisor shared the call with the agent; 'ask' = the agent asked the supervisor
+    # on ext 114 (ApiConfig.ask_ext) how to fill the ticket: from_user_id = that supervisor, only they see it; no KPI.
+    kind: Mapped[str] = mapped_column(String(10), default="share", server_default="share")
 
 
 class ShareMessage(Base):

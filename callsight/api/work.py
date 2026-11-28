@@ -8,7 +8,7 @@ from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -80,6 +80,7 @@ class MessageIn(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
 
 
+ASK_OPEN_MAX = 10   # an agent's open questions to the supervisor at one time (no flood of popups)
 REPLY_MIN = 10      # the agent's 24 h reply: the first message of at least 10 letters ("ok" / "تم" is not an answer)
 
 
@@ -471,6 +472,25 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
     def is_agent_msg(sh: CallShare, m: ShareMessage) -> bool:
         return m.user_id == sh.to_user_id
 
+    def sees_asks(user: AppUser) -> bool:
+        """An agent's question (kind 'ask') is for the supervisor on ext cfg.ask_ext: whoever holds that ext now (a
+        new account on 114 takes over the open questions, none get lost)."""
+        return staff(user) and user.ext is not None and user.ext == cfg.ask_ext
+
+    def staff_filter(user: AppUser):
+        """Staff see every shared call; agents' questions only the supervisor on 114."""
+        return true() if sees_asks(user) else CallShare.kind != "ask"
+
+    def other_open_ask(s: Session, sh: CallShare) -> bool:
+        """One open question per call and agent: an archived one can't come back while a newer one is open."""
+        return s.scalar(select(CallShare.id).where(CallShare.call_id == sh.call_id, CallShare.to_user_id == sh.to_user_id,
+                                                   CallShare.kind == "ask", CallShare.status == "open",
+                                                   CallShare.id != sh.id).limit(1)) is not None
+
+    def ask_state(sh: CallShare, last: ShareMessage | None) -> str:
+        """An agent's question: waiting (the agent wrote last) or answered (the supervisor did)."""
+        return "ask_waiting" if last is None or is_agent_msg(sh, last) else "ask_answered"
+
     def chat_ctx(s: Session, shares: list[CallShare], user: AppUser) -> dict:
         """What chat_dict needs for many chats, read in a few queries (not one per chat)."""
         ids = [sh.id for sh in shares]
@@ -500,7 +520,8 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
                 "created_at": sh.created_at.isoformat(), "seen_at": iso(sh.seen_at),
                 "status": sh.status, "archived_at": iso(sh.archived_at), "closed_at": iso(sh.closed_at),
                 "first_reply_at": iso(sh.first_reply_at), "deadline": shr.deadline(sh).isoformat(),
-                "reply_state": shr.reply_state(sh, ctx["now"], ctx["since"]),
+                "kind": sh.kind,
+                "reply_state": ask_state(sh, m) if sh.kind == "ask" else shr.reply_state(sh, ctx["now"], ctx["since"]),
                 "last": None if m is None else {"text": m.text, "at": m.created_at.isoformat(),
                                                 "who": users.get(m.user_id, ""), "agent": is_agent_msg(sh, m)},
                 "last_at": (m.created_at if m else sh.created_at).isoformat(),
@@ -522,6 +543,8 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
         sh = s.get(CallShare, share_id, with_for_update=lock)
         if sh is None or sh.status == "closed" or (not staff(user) and (sh.to_user_id != user.id or sh.status != "open")):
             raise HTTPException(404, "no such chat")
+        if staff(user) and sh.kind == "ask" and not sees_asks(user):
+            raise HTTPException(404, "no such chat")      # an agent's question: only the supervisor asked
         return sh
 
     def usernames(s: Session) -> dict[int, str]:
@@ -548,8 +571,10 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
             base = base.where(CallShare.to_user_id == user.id)
             if box == "archive":
                 return {"items": [], "truncated": False, "open": 0, "unread": 0}
-        elif agent:
-            base = base.where(CallShare.to_user_id.in_(select(AppUser.id).where(AppUser.ext == agent)))
+        else:
+            base = base.where(staff_filter(user))
+            if agent:
+                base = base.where(CallShare.to_user_id.in_(select(AppUser.id).where(AppUser.ext == agent)))
         stmt = base.where(CallShare.status == ("open" if box == "open" else "archived"))
         if box == "archive":
             if from_ and to and to < from_:
@@ -601,12 +626,14 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
         if staff(user):
             sh.staff_read_at = max(filter(None, (sh.staff_read_at, newest)), default=None)
             if sh.status == "archived":
+                if sh.kind == "ask" and other_open_ask(s, sh):
+                    raise HTTPException(409, "للموظف سؤال أحدث مفتوح عن هذه المكالمة: اكتب فيه")
                 sh.status, sh.archived_at = "open", None
                 s.add(AdminLog(user_id=user.id, action="share_reopen", target=f"call:{sh.call_id} share:{sh.id}", at=now))
         else:
             sh.agent_read_at = max(filter(None, (sh.agent_read_at, newest)), default=None)
             sh.seen_at = sh.seen_at or now
-            if sh.first_reply_at is None and len(text_) >= REPLY_MIN:
+            if sh.kind == "share" and sh.first_reply_at is None and len(text_) >= REPLY_MIN:
                 sh.first_reply_at = now
                 sh.reply, sh.reply_at = text_, now        # the old one-reply columns: the first counted reply
         s.add(AdminLog(user_id=user.id, action="share_message", target=f"call:{sh.call_id} share:{sh.id}", at=now))
@@ -626,6 +653,8 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
         elif action == "reopen":
             if sh.status != "archived":
                 raise HTTPException(409, "المحادثة ليست في الأرشيف")
+            if sh.kind == "ask" and other_open_ask(s, sh):
+                raise HTTPException(409, "للموظف سؤال أحدث مفتوح عن هذه المكالمة: اكتب فيه")
             sh.status, sh.archived_at = "open", None
             last_staff = s.scalar(select(func.max(ShareMessage.created_at)).where(
                 ShareMessage.share_id == sh.id, ShareMessage.user_id != sh.to_user_id))
@@ -644,6 +673,8 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
         stmt = select(CallShare).where(CallShare.call_id == c.id, CallShare.status != "closed").order_by(CallShare.id)
         if not staff(user):
             stmt = stmt.where(CallShare.to_user_id == user.id, CallShare.status == "open")
+        else:
+            stmt = stmt.where(staff_filter(user))
         shares = list(s.scalars(stmt))
         ctx = chat_ctx(s, shares, user)
         return {"items": [chat_dict(sh, ctx, user) for sh in shares],
@@ -664,7 +695,7 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
             raise HTTPException(422, "write a note")
         now = _now()
         sh = CallShare(call_id=c.id, from_user_id=user.id, to_user_id=body.to_user_id, note=note, created_at=now,
-                       status="open", staff_read_at=now)
+                       status="open", staff_read_at=now, kind="share")
         s.add(sh)
         s.flush()
         s.add(ShareMessage(share_id=sh.id, user_id=user.id, text=note, created_at=now))
@@ -672,12 +703,51 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
         s.commit()
         return one_chat(s, sh, user, messages=True)
 
+    @app.post("/api/calls/{call_id}/ask")
+    def ask_supervisor(call_id: int, body: MessageIn, user: User, s: DB) -> dict:
+        """The call's agent asks the supervisor on ext cfg.ask_ext how to fill this call's ticket (user 2026-11-28).
+        It starts a chat (kind 'ask') that only that supervisor sees; it pops up for them. The supervisor answers in
+        the chat, opens the call, can share it and closes the chat. One open question per call. No KPI, and the form
+        deadline does not change."""
+        if staff(user):
+            raise HTTPException(403, "only the call's agent asks the supervisor")
+        c = owned_call(s, call_id, user)
+        if user.ext is None or c.agent_ext != user.ext:
+            raise HTTPException(404, "no such call")       # a shared call of a colleague: not even confirmed
+        if c.content_deleted_at is not None:
+            raise HTTPException(409, "this call's content was deleted")
+        text_ = body.text.strip()
+        if not text_:
+            raise HTTPException(422, "اكتب سؤالك")
+        sup = s.scalars(select(AppUser).where(AppUser.active.is_(True), AppUser.ext == cfg.ask_ext,
+                                              AppUser.role.in_(auth.STAFF_ROLES)).order_by(AppUser.id)).first()
+        if sup is None:
+            raise HTTPException(409, f"لا يوجد مشرف بحساب نشط على التحويلة {cfg.ask_ext}")
+        # one open question per call (locks the agent's row so a double click can't start two)
+        s.get(AppUser, user.id, with_for_update=True)
+        if s.scalar(select(CallShare.id).where(CallShare.call_id == c.id, CallShare.to_user_id == user.id,
+                                               CallShare.kind == "ask", CallShare.status == "open").limit(1)):
+            raise HTTPException(409, "سؤالك عن هذه المكالمة مفتوح: اكتب في المحادثة")
+        if s.scalar(select(func.count()).select_from(CallShare).where(
+                CallShare.to_user_id == user.id, CallShare.kind == "ask", CallShare.status == "open")) >= ASK_OPEN_MAX:
+            raise HTTPException(429, f"لديك {ASK_OPEN_MAX} أسئلة مفتوحة للمشرف: انتظر الرد عليها أولاً")
+        now = _now()
+        sh = CallShare(call_id=c.id, from_user_id=sup.id, to_user_id=user.id, note=text_, created_at=now,
+                       status="open", kind="ask", seen_at=now, agent_read_at=now)
+        s.add(sh)
+        s.flush()
+        s.add(ShareMessage(share_id=sh.id, user_id=user.id, text=text_, created_at=now))
+        s.add(AdminLog(user_id=user.id, action="ask_supervisor", target=f"call:{c.id} user:{sup.id}", at=now))
+        s.commit()                                         # never the text itself in the log
+        return one_chat(s, sh, user, messages=True)
+
     @app.delete("/api/shares/{share_id}")
     def delete_share(share_id: int, user: Manager, s: DB) -> dict:
         sh = s.get(CallShare, share_id)
-        if sh is None:
+        if sh is None or (sh.kind == "ask" and not sees_asks(user)):
             raise HTTPException(404, "no such share")
-        s.add(AdminLog(user_id=user.id, action="unshare_call", target=f"call:{sh.call_id} user:{sh.to_user_id}",
+        s.add(AdminLog(user_id=user.id, action="unshare_ask" if sh.kind == "ask" else "unshare_call",
+                       target=f"call:{sh.call_id} user:{sh.to_user_id}",
                        at=_now()))
         s.delete(sh)
         s.commit()
