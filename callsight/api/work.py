@@ -26,6 +26,7 @@ LIST_LIMIT = 500
 STATES = ("", "action", "forms", "notes", "callbacks_today", "missed", "open", "solved", "todo", "callbacks",
           "open_callbacks", "came_back", "no_followup", "forward_solved_today", "questions")
 ACTION_LOOKBACK_DAYS = 62      # unfinished work before من is counted apart ("older_action"), never forgotten
+WORK_DAY_SLACK = timedelta(days=3)   # spec 2026-11-30-shifts: a call shows up to 3 days later (Thu night -> Sat)
 # most urgent first in "needs action"
 URGENCY = {"forward_failed": 0, "callback_missed": 0, "solution_overdue": 1, "note_needed": 2, "overdue": 3, "waiting_callback": 4,
            "waiting_solution": 5, "required": 6}
@@ -374,26 +375,31 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
         now = _now()
         names, users = _names(s), usernames(s)
 
-        def load(lo: date, hi: date) -> list[dict]:
-            return [r.as_dict(now, names, users) for r in fu.rows(s, exts, start, day_bounds(lo)[0],
-                                                                   day_bounds(hi)[1], callers=team_exts())]
+        def load(lo: date, hi: date, every: list | None = None) -> list[dict]:
+            # spec 2026-11-30-shifts: a call shows on its work day (after the shift's day end / on a holiday ->
+            # the next work day), so load a few calendar days earlier and keep the items whose work day is inside
+            got = [r.as_dict(now, names, users) for r in fu.rows(s, exts, start, day_bounds(lo - WORK_DAY_SLACK)[0],
+                                                                  day_bounds(hi)[1], callers=team_exts())]
+            if every is not None:
+                every.extend(got)          # before the work-day filter (forward solved today, whatever its day)
+            return [i for i in got if lo.isoformat() <= i["work_day"] <= hi.isoformat()]
         # The list and the counters follow من/إلى. Work left in earlier days (62-day look-back) is counted apart,
         # so the page can say "N items need work in earlier days" and nothing old is forgotten.
         back = today - timedelta(days=ACTION_LOOKBACK_DAYS)
-        lo, hi = day_bounds(d_from)[0], day_bounds(d_to)[1]
-        recent = load(back, today)
+        loaded: list[dict] = []
+        recent = load(back, today, loaded)
         if d_from >= back and d_to <= today:     # inside the window already loaded: no second query
-            items = [i for i in recent if lo <= datetime.fromisoformat(i["start_time"]) < hi]
+            items = [i for i in recent if d_from.isoformat() <= i["work_day"] <= d_to.isoformat()]
         else:
             items = load(d_from, d_to)
         out["counts"] = counts(items, today)      # counters count every priority (spec requirement 13)
         # solved by the supervisor today, whatever day the call was (62-day look-back)
-        out["counts"]["forward_solved_today"] = sum(solved_today(i, today) for i in recent)
+        out["counts"]["forward_solved_today"] = sum(solved_today(i, today) for i in loaded)
         if state == "forward_solved_today":
-            items = [i for i in recent if solved_today(i, today)]
+            items = [i for i in loaded if solved_today(i, today)]
         if priority and state != "no_followup":   # those forms have no priority: the filter would empty them
             items = [i for i in items if i["form"] and i["form"]["priority"] == priority]
-        out["older_action"] = sum(1 for i in recent if datetime.fromisoformat(i["start_time"]) < lo
+        out["older_action"] = sum(1 for i in recent if i["work_day"] < d_from.isoformat()
                                   and action_due(i, today))
         # "تحتاج حل" (requirement 11): every open problem of these agents, never limited by من/إلى or the state
         # filter; only "who" (agent / الموظف filter) and the priority filter apply

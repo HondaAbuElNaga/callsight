@@ -140,6 +140,8 @@ def pdf_response(data: bytes, name: str) -> Response:
 def create_app(session_factory: Callable[[], Session], cfg: ApiConfig) -> FastAPI:
     if len(cfg.secret) < 32 or cfg.secret.lower().startswith("change-me"):
         raise RuntimeError("APP_SECRET must be a random text of at least 32 characters (not the .env.example value)")
+    from .. import shifts
+    shifts.rules()          # spec 2026-11-30-shifts: a bad config/shifts.yaml stops the start, not every page
     app = FastAPI(title="CallSight", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")

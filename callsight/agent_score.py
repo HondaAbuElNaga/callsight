@@ -8,6 +8,8 @@ Three parts, each 0-100 in steps of 10, and the final KPI = the average of the p
 2. Forms: forms filled on time / forms due (followups rules), rounded UP to the next 10.
 3. AHT (talk + hold of answered inbound): <= 7 min -> 100, then -10 for every started 3 minutes, never below 0.
 The period's days are work days: day D = (D-1) 21:30 .. D 21:30 Riyadh (a call after 21:30 is the next day's work).
+Spec 2026-11-30-shifts (config/shifts.yaml): an employee with a shift has his own work day (ends at his day_end,
+holidays skipped), and a missed call counts only inside his shift (start .. missed_until) on a work day.
 """
 from __future__ import annotations
 
@@ -18,7 +20,7 @@ from datetime import timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import followups
+from . import followups, shifts
 from .db.models import Call, CallLeg, norm_number
 
 TEAM = "customer_service"
@@ -47,9 +49,10 @@ def final(*parts: int | None) -> float | None:
     return sum(got) / len(got) if got else None
 
 
-def window(start: date, end: date) -> tuple[datetime, datetime]:
-    """[start, end) days as work days: (start-1) 21:30 .. (end-1) 21:30 Riyadh."""
-    return followups.work_day_start(start), followups.work_day_start(end)
+def window(start: date, end: date, ext: str | None = None) -> tuple[datetime, datetime]:
+    """[start, end) days as work days: (start-1) 21:30 .. (end-1) 21:30 Riyadh; an employee with a shift: from the
+    end of his work day before `start` to the end of his work day before `end`."""
+    return shifts.day_start(ext, start), shifts.day_start(ext, end)
 
 
 def _answering(s: Session, lo, hi, exts: list[str], callers: list[str]) -> dict[str, dict]:
@@ -66,7 +69,8 @@ def _answering(s: Session, lo, hi, exts: list[str], callers: list[str]) -> dict[
                               norm_number(Call.customer_number) != "",
                               Call.start_time >= lo, Call.start_time < hi)
                        .distinct()).all()
-    recalled = _recalled(s, {(cid, start, end, num) for _, cid, start, end, num in missed}, callers, lo, hi)
+    missed = [m for m in missed if shifts.missed_counts(m[0], m[2])]     # outside his shift / holiday: not missed
+    recalled = _recalled(s, {(ext, cid, start, end, num) for ext, cid, start, end, num in missed}, callers, lo, hi)
     for ext, cid, *_ in missed:
         out[ext]["missed"] += 1
         out[ext]["recalled"] += cid in recalled
@@ -79,17 +83,18 @@ def _digits9(number: str | None) -> str:
 
 def _recalled(s: Session, calls: set, callers: list[str], lo: datetime, hi: datetime) -> set[int]:
     """Ids of missed calls with a real-try team callback after the call and before the end of its work day.
-    One query: every real-try team outbound call of the window (+1 day: a call's work day ends <= hi + 1 day)."""
+    One query: every real-try team outbound call of the window (+3 days: a call's work day ends <= hi + 3 days,
+    a holiday in between)."""
     if not calls:
         return set()
     tries: dict[str, list[datetime]] = {}
     for num, t in s.execute(select(Call.customer_number, Call.start_time).where(
             Call.direction == "outbound", Call.agent_ext.in_(callers), followups.proper_try_sql(Call),
-            Call.start_time > lo, Call.start_time < hi + timedelta(days=1))):
+            Call.start_time > lo, Call.start_time < hi + timedelta(days=3))):
         tries.setdefault(_digits9(num), []).append(t)
     got: set[int] = set()
-    for cid, start, end, num in calls:
-        after, until = end or start, followups.work_day_end(start)
+    for ext, cid, start, end, num in calls:
+        after, until = end or start, followups.work_day_end(start, ext)
         if any(after < t < until for t in tries.get(_digits9(num), ())):
             got.add(cid)
     return got
@@ -129,8 +134,14 @@ def compute(s: Session, start: date, end: date, exts: list[str], team_exts: list
     out = {"from": lo.isoformat(), "to": hi.isoformat(), "agents": {}}
     if not exts:
         return out
-    ans, forms, aht = _answering(s, lo, hi, exts, team_exts), _forms(s, lo, hi, exts, team_exts, now), \
-        _aht(s, lo, hi, exts)
+    by_win: dict[tuple[datetime, datetime], list[str]] = {}     # one set of queries per work-day window
+    for e in exts:
+        by_win.setdefault(window(start, end, e), []).append(e)
+    ans, forms, aht = {}, {}, {}
+    for (w_lo, w_hi), es in by_win.items():
+        ans.update(_answering(s, w_lo, w_hi, es, team_exts))
+        forms.update(_forms(s, w_lo, w_hi, es, team_exts, now))
+        aht.update(_aht(s, w_lo, w_hi, es))
     for e in exts:
         a, f = ans[e], forms[e]
         p1 = band_up(a["answered"] + a["recalled"], a["answered"] + a["missed"])

@@ -1,0 +1,13 @@
+# Work shifts of the customer-service employees (spec 2026-11-30-shifts). All times are Riyadh time.
+#   start .. missed_until : a call that rang him and nobody answered counts as "missed" only inside these times
+#   day_end               : a call after this time is the NEXT work day's work (its form shows on the follow-up
+#                           page that day, so the server has time to analyse it)
+#   form_due              : every form of a work day is due by this time on that day
+#   holidays              : no work (missed calls don't count; the work moves to the next work day)
+# The rules apply to calls from `from` on; older days keep the old rule (21:30 for everyone, no holidays).
+# An extension that is not listed here keeps the old rule. After a change: restart the app (it reads this at start).
+from: 2026-11-30
+holidays: [friday]
+shifts:
+  "119": {start: "13:00", day_end: "21:30", missed_until: "22:15", form_due: "22:30"}   # Mahmoud Hesham
+  "104": {start: "08:00", day_end: "15:30", missed_until: "15:45", form_due: "16:00"}   # Ariam

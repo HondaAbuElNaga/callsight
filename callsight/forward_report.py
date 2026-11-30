@@ -623,7 +623,7 @@ def people_kpi(s: Session, start: date, end: date, now: datetime | None = None, 
         for q in qs.get(cid, []):
             if not (lo <= q.seen_at < hi):
                 continue
-            due = after_deadline(q.seen_at)
+            due = after_deadline(q.seen_at, ext)
             a = next((m for m in ans.get(cid, []) if covered(q, m)), None)
             solved = solved_at.get(cid)
             if a is None and solved is not None and solved <= due:

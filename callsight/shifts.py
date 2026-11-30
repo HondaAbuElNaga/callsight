@@ -1,0 +1,146 @@
+"""Employee shifts + holidays (spec 2026-11-30-shifts, config/shifts.yaml). One place for "which work day is this
+call", "when is its form due" and "does a missed call count". Extensions without a shift, and calls before the
+file's `from` day, keep the old rule: the work day ends 21:30 (a call after 21:30 is the next day's), form due 21:30
+that work day, every missed call counts, no holidays."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from functools import lru_cache
+from pathlib import Path
+
+import yaml
+
+from .config import RIYADH, ROOT
+
+OLD_DAY_END = time(21, 30)
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+@dataclass(frozen=True)
+class Shift:
+    start: time
+    day_end: time
+    missed_until: time
+    form_due: time
+
+
+@dataclass(frozen=True)
+class Rules:
+    since: date | None                  # new rules apply to calls from this Riyadh day
+    holidays: frozenset[int]            # date.weekday() numbers
+    shifts: dict[str, Shift]
+
+
+def _t(v) -> time:
+    if isinstance(v, int):                  # YAML reads an unquoted 13:00 as 780 (minutes)
+        return time(*divmod(v, 60))
+    h, m = str(v).split(":")
+    return time(int(h), int(m))
+
+
+def parse(data: dict) -> Rules:
+    since = data.get("from")
+    if isinstance(since, str):
+        since = date.fromisoformat(since)
+    days = [str(d).strip().lower() for d in data.get("holidays") or []]
+    if bad := [d for d in days if d not in WEEKDAYS]:
+        raise ValueError(f"shifts.yaml: unknown holiday {bad} (use monday .. sunday)")
+    hol = frozenset(WEEKDAYS.index(d) for d in days)
+    shifts = {}
+    for ext, v in (data.get("shifts") or {}).items():
+        sh = Shift(_t(v["start"]), _t(v["day_end"]), _t(v["missed_until"]), _t(v["form_due"]))
+        if not (sh.start < sh.day_end <= sh.missed_until and sh.start < sh.form_due):
+            raise ValueError(f"shifts.yaml: extension {ext}: times out of order")
+        shifts[str(ext)] = sh
+    return Rules(since, hol, shifts)
+
+
+def _file() -> Path:
+    return Path(os.getenv("SHIFTS_FILE", str(ROOT / "config" / "shifts.yaml")))
+
+
+@lru_cache(maxsize=1)
+def rules() -> Rules:
+    p = _file()
+    if not p.exists():
+        return Rules(None, frozenset(), {})
+    return parse(yaml.safe_load(p.read_text(encoding="utf-8")) or {})
+
+
+def _since_dt(r: Rules) -> datetime | None:
+    return datetime.combine(r.since, time(0), RIYADH) if r.since else None
+
+
+def shift_for(ext: str | None, t: datetime) -> Shift | None:
+    """The employee's shift when the new rules apply to a moment `t`, else None (old rule)."""
+    r = rules()
+    since = _since_dt(r)
+    if ext is None or since is None or t < since:
+        return None
+    return r.shifts.get(ext)
+
+
+def is_work_date(d: date) -> bool:
+    return d.weekday() not in rules().holidays
+
+
+def _next_work_date(d: date) -> date:
+    for _ in range(7):
+        if is_work_date(d):
+            return d
+        d += timedelta(days=1)
+    return d
+
+
+def work_date(ext: str | None, t: datetime) -> date:
+    """The work day a moment belongs to: after the day's end -> the next day; a holiday -> the next work day."""
+    local = t.astimezone(RIYADH)
+    sh = shift_for(ext, t)
+    end = sh.day_end if sh else OLD_DAY_END
+    d = local.date() + timedelta(days=1) if local.time() >= end else local.date()
+    return _next_work_date(d) if sh else d
+
+
+def page_date(ext: str | None, t: datetime) -> date:
+    """The day a call's form shows on the follow-up page: its work day (new rules), the calendar day before."""
+    return work_date(ext, t) if shift_for(ext, t) else t.astimezone(RIYADH).date()
+
+
+def form_due(ext: str | None, t: datetime) -> datetime:
+    """Form / note / reply after moment `t` is due at the end of its work day (form_due; 21:30 old rule)."""
+    sh = shift_for(ext, t)
+    return datetime.combine(work_date(ext, t), sh.form_due if sh else OLD_DAY_END, RIYADH)
+
+
+def work_day_end(ext: str | None, t: datetime) -> datetime:
+    """End of the work day `t` belongs to (day_end; 21:30 old rule): a recall must come before this."""
+    sh = shift_for(ext, t)
+    return datetime.combine(work_date(ext, t), sh.day_end if sh else OLD_DAY_END, RIYADH)
+
+
+def day_start(ext: str | None, d: date) -> datetime:
+    """Start of work day `d` for this employee = the end of his previous work day (a holiday has no work, so
+    work day Saturday starts Thursday at day_end). Old rule: (d-1) 21:30."""
+    old = datetime.combine(d - timedelta(days=1), OLD_DAY_END, RIYADH)
+    r = rules()
+    sh = r.shifts.get(ext or "")
+    if sh is None or r.since is None or d <= r.since:
+        return old
+    p = d - timedelta(days=1)
+    for _ in range(7):
+        if is_work_date(p):
+            break
+        p -= timedelta(days=1)
+    return datetime.combine(p, sh.day_end, RIYADH)
+
+
+def missed_counts(ext: str | None, t: datetime) -> bool:
+    """Does a call that rang him at `t` and nobody answered count as missed? Only inside his shift
+    (start .. missed_until) on a work day. Old rule: always."""
+    sh = shift_for(ext, t)
+    if sh is None:
+        return True
+    local = t.astimezone(RIYADH)
+    return is_work_date(local.date()) and sh.start <= local.time() < sh.missed_until

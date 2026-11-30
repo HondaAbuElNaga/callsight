@@ -19,6 +19,7 @@ from sqlalchemy import and_, case, exists, func, or_, select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
+from . import shifts
 from .config import RIYADH
 from .db.models import (AppSetting, AppUser, Call, CallFollowup, CallFollowupNote, ForwardEvent, ForwardHop,
                         ForwardMessage, ForwardPerson, norm_number)
@@ -124,11 +125,16 @@ def set_setting(s: Session, key: str, value: date | None, user_id: int) -> None:
 # ---------- rules ----------
 
 def form_deadline(call: Call) -> datetime:
-    return after_deadline(call.end_time)
+    if shifts.shift_for(call.agent_ext, call.start_time):    # spec 2026-11-30-shifts: the work day of the call's
+        return shifts.form_due(call.agent_ext, call.start_time)   # start (= its page day and its KPI day)
+    return after_deadline(call.end_time, call.agent_ext)
 
 
-def work_day_end(t: datetime) -> datetime:
-    """End of the work day `t` belongs to: 21:30 Riyadh that day, or 21:30 the next day when `t` is at/after 21:30."""
+def work_day_end(t: datetime, ext: str | None = None) -> datetime:
+    """End of the work day `t` belongs to: 21:30 Riyadh that day, or 21:30 the next day when `t` is at/after 21:30.
+    An employee with a shift (spec 2026-11-30-shifts): his day_end, holidays skipped."""
+    if ext is not None and shifts.shift_for(ext, t):
+        return shifts.work_day_end(ext, t)
     local = t.astimezone(RIYADH)
     end = local.replace(hour=WORK_DAY_END[0], minute=WORK_DAY_END[1], second=0, microsecond=0)
     return end if local < end else end + timedelta(days=1)
@@ -139,9 +145,12 @@ def work_day_start(day: date) -> datetime:
     return datetime(day.year, day.month, day.day, *WORK_DAY_END, tzinfo=RIYADH) - timedelta(days=1)
 
 
-def after_deadline(end_time: datetime) -> datetime:
+def after_deadline(end_time: datetime, ext: str | None = None) -> datetime:
     """Form after a call / note after a callback / reply to a forward question: by the end of the work day (21:30
-    Riyadh; 21:30 the next day after 21:30). Before DEADLINE_2130_FROM: by 23:00 that day, or 2 h after when later."""
+    Riyadh; 21:30 the next day after 21:30). Before DEADLINE_2130_FROM: by 23:00 that day, or 2 h after when later.
+    ext = the employee who owes it: with a shift (spec 2026-11-30-shifts) -> his form_due on his work day."""
+    if ext is not None and shifts.shift_for(ext, end_time):
+        return shifts.form_due(ext, end_time)
     if end_time >= DEADLINE_2130_FROM:
         return work_day_end(end_time)
     end = end_time.astimezone(RIYADH)
@@ -382,9 +391,10 @@ class Row:
             "customer_number": c.customer_number, "agent_ext": c.agent_ext,
             "agent_name": (names or {}).get(c.agent_ext or "", ""), "talk_seconds": c.talk_seconds,
             "deadline": form_deadline(c).isoformat(), "form_state": form_state(c, f, now),
+            "work_day": shifts.page_date(c.agent_ext, c.start_time).isoformat(),   # the day it shows on the page
             "form": form_dict(f) if f else None,
             "step": step, "round": rnd,
-            "note_deadline": after_deadline(cur.end).isoformat() if step == "note_needed" and cur else None,
+            "note_deadline": after_deadline(cur.end, c.agent_ext).isoformat() if step == "note_needed" and cur else None,
             "solve_by": _solve_by(self, step),
             "forward": (forward_dict(f, self.person, self.forward_proof(), self, now, names)
                         if f is not None else None),
@@ -457,7 +467,7 @@ class Row:
             cb = self.cb_of_round(rnd)
             if cb is None:
                 continue
-            deadline = after_deadline(cb.end)
+            deadline = after_deadline(cb.end, self.call.agent_ext)
             if rnd <= len(self.notes):
                 out.append("on_time" if self.notes[rnd - 1].created_at <= deadline else "late")
             else:
