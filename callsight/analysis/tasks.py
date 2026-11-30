@@ -53,11 +53,19 @@ class Deps:
 
 
 def dropped_share(segs, audio_seconds: float | None) -> float:
+    """Share of the SPOKEN part of the call whose text was thrown away as unreliable (blocklist/repeat/too_fast).
+    Silent windows (hold, nobody talking) are not bad text: they count neither as dropped nor in the total, so a
+    long hold no longer costs a call its summary. A call that is all silence gives 0 here and is then skipped by
+    the "no kept transcript text" check."""
     total = audio_seconds or (max((s.end_seconds for s in segs), default=0.0))
     if not total:
         return 1.0
-    dropped = sum(max(0.0, s.end_seconds - s.start_seconds) for s in segs if s.flag)
-    return dropped / total
+    dur = lambda s: max(0.0, s.end_seconds - s.start_seconds)            # noqa: E731
+    spoken = total - sum(dur(s) for s in segs if s.flag == "silence")
+    if spoken <= 0:
+        return 0.0
+    dropped = sum(dur(s) for s in segs if s.flag and s.flag != "silence")
+    return min(1.0, dropped / spoken)
 
 
 def _requeue(session: Session, row: CallAnalysis, now: datetime, due_in_s: int) -> None:
@@ -140,6 +148,8 @@ def process(session: Session, call_id: int, model: str, pv: str, deps: Deps,
             _requeue(session, row, now(), NOT_READY_S)
             log.warning("analysis of call %s left queued: %s", call_id, exc)
             return {"call_id": call_id, "status": "queued", "not_ready": True}
+        except llm.LlmNotArabic as exc:           # never show a Chinese summary: no summary instead
+            return _finish(session, row, "skipped", str(exc), now())
         except llm.LlmError as exc:
             return _finish(session, row, "error", str(exc), now())
         except Exception as exc:                 # noqa: BLE001  message may quote model output

@@ -201,6 +201,36 @@ def test_retry_once_then_ok():
     assert res.tries == 2 and res.output.topic == "billing" and len(client.calls) == 2
 
 
+def test_dropped_share_ignores_silence():
+    segs = [Seg("a", 0, 30), Seg("", 30, 90, flag="silence"), Seg("", 90, 100, flag="repeat"), Seg("b", 100, 120)]
+    assert tasks.dropped_share(segs, 120) == pytest.approx(10 / 60)     # 10 s bad out of 60 s spoken
+    assert tasks.dropped_share([Seg("", 0, 30, flag="silence")], 30) == 0.0
+    assert tasks.dropped_share([Seg("", 0, 30, flag="repeat")], 30) == 1.0
+
+
+def test_chinese_answer_is_retried_in_arabic():
+    client = FakeOllama([good(action_items=["发送账单"]), good()])
+    res = llm.analyze([Seg("x")], TOPICS, client, CFG)
+    assert res.tries == 2 and res.output.action_items == ["إرسال الفاتورة"]
+    note = client.calls[1]["messages"][-1]["content"]
+    assert "بالعربية فقط" in note and "action_items" in note and "发" not in note
+
+
+def test_chinese_left_after_retry_keeps_only_the_arabic_parts():
+    mixed = good(summary="العميل سأل عن فاتورته. 客户很满意。", action_items=["إرسال الفاتورة", "跟进客户"],
+                 reason="العميل شكر الموظف")
+    res = llm.analyze([Seg("x")], TOPICS, FakeOllama([mixed, mixed]), CFG)
+    o = res.output
+    assert o.summary == "العميل سأل عن فاتورته." and o.action_items == ["إرسال الفاتورة"]
+    assert not llm.foreign_fields(o)
+
+
+def test_all_chinese_after_retry_raises_not_arabic():
+    zh = good(summary="客户询问账单。")
+    with pytest.raises(llm.LlmNotArabic, match="not in Arabic after 2 tries"):
+        llm.analyze([Seg("x")], TOPICS, FakeOllama([zh, zh]), CFG)
+
+
 def test_two_bad_answers_give_an_error():
     client = FakeOllama([good(satisfaction=0), "{"])
     with pytest.raises(llm.LlmError, match="after 2 tries"):
@@ -501,11 +531,30 @@ def test_two_invalid_answers_store_nothing(Session):
 
 def test_mostly_dropped_transcript_is_skipped(Session):
     with Session() as s:
-        c = make_call(s, texts=("a", "", "", "b"), flags_=[None, "silence", "repeat", None])
+        c = make_call(s, texts=("a", "", "", "b"), flags_=[None, "repeat", "repeat", None])
         queued(s, c)
         client = FakeOllama([good()])
         r = tasks.process(s, c.id, "qwen2.5:7b", PV, deps(client), now=lambda: NOW)
         assert r["status"] == "skipped" and "50%" in row(s, c).error and client.calls == []
+
+
+def test_long_hold_silence_does_not_skip_the_summary(Session):
+    """Silence (hold, nobody talking) is not bad text: 2 of 4 windows silent + clean speech -> summary written."""
+    with Session() as s:
+        c = make_call(s, texts=("a", "", "", "b"), flags_=[None, "silence", "silence", None])
+        queued(s, c)
+        r = tasks.process(s, c.id, "qwen2.5:7b", PV, deps(FakeOllama([good()])), now=lambda: NOW)
+        assert r["status"] == "done" and row(s, c).summary
+
+
+def test_chinese_answer_twice_is_skipped_not_stored(Session):
+    with Session() as s:
+        c = make_call(s, texts=("a", "b"), flags_=[None, None])
+        queued(s, c)
+        zh = good(summary="客户询问账单。", reason="客户满意")
+        r = tasks.process(s, c.id, "qwen2.5:7b", PV, deps(FakeOllama([zh, zh])), now=lambda: NOW)
+        a = row(s, c)
+        assert r["status"] == "skipped" and a.summary is None and "not in Arabic" in a.error
 
 
 def test_ollama_down_leaves_the_row_queued_without_a_try(Session):

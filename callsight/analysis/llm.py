@@ -32,6 +32,11 @@ _SENTENCE_END = re.compile(r"[.!?؟۔]+(?=\s|$)")
 # 7+ digits (ASCII, Arabic-Indic, Persian), single spaces/dashes between them allowed: phone, ID, card, IBAN
 _LONG_NUMBER = re.compile(r"(?:[0-9\u0660-\u0669\u06F0-\u06F9][ \-]?){7,}")
 RETRY_NOTE = "إجابتك السابقة خالفت المخطط المطلوب في: {fields}. أعد الإجابة بكائن JSON صحيح فقط يلتزم بكل الشروط."
+# Qwen sometimes slips into Chinese (or other East-Asian scripts). Han, kana, Hangul, CJK and full-width punctuation.
+_CJK = re.compile(r"[　-〿぀-ヿ㐀-䶿一-鿿가-힯豈-﫿＀-￯]")
+_PIECE_END = re.compile(r"(?<=[.!?؟۔。！？；;\n])")
+LANG_NOTE = ("إجابتك السابقة احتوت كلمات بلغة غير العربية (صينية) في: {fields}. "
+             "أعد الإجابة بكائن JSON صحيح، واكتب كل النصوص بالعربية فقط دون أي حرف صيني.")
 
 SYSTEM_PROMPT = """أنت محلل جودة لمكالمات خدمة العملاء في شركة سعودية.
 ستصلك تفريغات آلية لمكالمات هاتفية باللهجة السعودية، وقد تحتوي أخطاء في التفريغ، ولا تميز بين صوت الموظف وصوت العميل.
@@ -54,6 +59,11 @@ class LlmError(Exception):
     def __init__(self, message: str, fields: tuple[str, ...] = ()):
         super().__init__(message)
         self.fields = fields
+
+
+class LlmNotArabic(LlmError):
+    """The answer is valid but written (partly) in Chinese, also after the retry, and no Arabic is left once the
+    Chinese parts are removed. The call is skipped: no summary rather than a Chinese one."""
 
 
 class LlmUnavailable(Exception):
@@ -138,6 +148,28 @@ def validate(content: str, topics: dict[str, str]) -> Output:
     if out.topic not in topics:
         raise LlmError("answer breaks the schema (topic)", ("topic",))
     return out
+
+
+def foreign_fields(out: Output) -> tuple[str, ...]:
+    """Our field names whose text holds Chinese/East-Asian letters."""
+    bad = [f for f in ("summary", "reason") if _CJK.search(getattr(out, f))]
+    if any(_CJK.search(x) for x in out.action_items):
+        bad.append("action_items")
+    return tuple(sorted(bad))
+
+
+def _keep_arabic(text: str) -> str:
+    """Drop every sentence/line that holds a Chinese letter; keep the rest as written."""
+    return " ".join(p.strip() for p in _PIECE_END.split(text) if p.strip() and not _CJK.search(p)).strip()
+
+
+def strip_foreign(out: Output) -> Output:
+    """Last answer still mixed: remove the Chinese parts. No Arabic summary or reason left -> LlmNotArabic."""
+    summary, reason = _keep_arabic(out.summary), _keep_arabic(out.reason)
+    if not summary or not reason:
+        raise LlmNotArabic("answer not in Arabic", foreign_fields(out))
+    items = [x for x in out.action_items if not _CJK.search(x)]
+    return out.model_copy(update={"summary": summary, "reason": reason, "action_items": items})
 
 
 # ---------- transcript -> prompt ----------
@@ -289,6 +321,16 @@ def analyze(segments, topics: dict[str, str], client: Ollama, cfg: LlmConfig) ->
             last = exc
             note = RETRY_NOTE.format(fields=", ".join(exc.fields) or "json")
             continue
+        foreign = foreign_fields(out)
+        if foreign:
+            if attempt < MAX_TRIES:              # ask again, in Arabic only
+                last = LlmNotArabic("answer not in Arabic", foreign)
+                note = LANG_NOTE.format(fields=", ".join(foreign))
+                continue
+            try:
+                out = strip_foreign(out)             # last try: keep only the Arabic parts
+            except LlmNotArabic as exc:
+                raise LlmNotArabic(f"{exc} after {MAX_TRIES} tries", exc.fields) from None
         return Analysis(output=out, trimmed=trimmed, prompt_tokens=ans.prompt_tokens, seconds=round(total_s, 2),
                         tries=attempt)
     raise LlmError(f"{last} after {MAX_TRIES} tries")
