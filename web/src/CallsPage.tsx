@@ -177,6 +177,10 @@ export function CallsPage({ me, onLogout, onExpired, onGoldset, onKpi, onHealth,
             {agents.map((a) => <option key={a.ext} value={a.ext}>{a.ext} · {a.name}</option>)}
           </select>
         </label>}
+        {canSearchText && !!me.ext && agents.some((a) => a.ext === me.ext) && (   /* spec 2026-12-01: 114's own calls */
+          <button type="button" className={filters.agent === me.ext ? "primary" : ""} aria-pressed={filters.agent === me.ext}
+            onClick={() => set({ agent: filters.agent === me.ext ? "" : me.ext! })}>مكالماتي</button>
+        )}
         <label>الحالة
           <select value={filters.status} onChange={(e) => set({ status: e.target.value })}>
             <option value="">الكل</option>

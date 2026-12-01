@@ -20,6 +20,12 @@ Request  ->  1. who are you?            ->  2. role from the database     ->  3.
 
 ## 2. Pages (what each person sees in the menu)
 
+**Supervisor who is also an agent (spec 2026-12-01, ext 114 = Marwan):** one supervisor login whose ext is also in a
+team in `config/teams.yaml`. He keeps every supervisor right below; on the calls of HIS ext he also works as the agent
+(form, notes, student search, forward answers; the form payload says `mine: true`), never «اسأل المشرف» (he is the
+one asked). His calls count in the KPI % and missed calls only from his `joined` day in `config/shifts.yaml`.
+Buttons «مكالماتي» / «متابعاتي» filter the calls / follow-ups pages to his ext. How-to: `docs/supervisor-as-agent.md`.
+
 | Page | Admin | Supervisor | Agent |
 |---|---|---|---|
 | سجل المكالمات (call list) | ✅ all calls | ✅ all calls | ❌ (opens only own calls from المتابعات) |
@@ -59,7 +65,7 @@ R = read, W = write. "own" = only calls of the agent's own extension.
 | GET/PUT /api/calls/{id}/followup | follow-up form | R/W | R/W | R/W own |
 | GET /api/calls/{id}/student | training look-up of the caller | R | R | R own |
 | POST /api/calls/{id}/followup/notes | add a note | W | W | W own |
-| POST /api/calls/{id}/forward/messages | answer the person holding a forwarded problem | ❌ (only the call's agent) | ❌ | W own |
+| POST /api/calls/{id}/forward/messages | answer the person holding a forwarded problem | ❌ (only the call's agent) | ❌ (W own call when his ext is a team ext: 114) | W own |
 | PUT /api/calls/{id}/my-note | private reminder (nobody else reads it) | W | W | W own |
 | GET /api/calls/{id}/shares | the chats of one call (closed ones are gone) | R | R | R (own open chats) |
 | POST /api/calls/{id}/shares, DELETE /api/shares/{id} | start a chat with an agent about a call / remove it | W | W | ❌ |

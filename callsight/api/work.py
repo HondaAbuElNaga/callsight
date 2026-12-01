@@ -128,7 +128,8 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
         sent = row.form is not None and row.form.forward_status == "sent"
         why = "forwarded to the branch supervisor: the form can no longer change" if sent else None
         why = why or may_edit(row.form, c, user, now)
-        return {"needed": True, "enabled": True, **d, "can_edit": why is None, "lock_reason": why,
+        mine = user.ext is not None and c.agent_ext == user.ext      # spec 2026-12-01: a supervisor's own call
+        return {"needed": True, "enabled": True, **d, "mine": mine, "can_edit": why is None, "lock_reason": why,
                 "options": fu.responsible_options(s), "forward_enabled": on,
                 "forward_options": forward.options(s) if on else [],
                 "training_enabled": cfg.training_lookup is not None}
@@ -246,9 +247,9 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
         the ticket. "seen" closes the questions shown without writing anything there. Supervisors only watch."""
         from ..db.models import ForwardMessage
         c = owned_call(s, call_id, user)
-        if staff(user):
-            raise HTTPException(403, "the call's agent answers the question")
-        if c.agent_ext != user.ext:
+        if user.ext is None or c.agent_ext != user.ext:     # staff: only on his own call (114, spec 2026-12-01)
+            if staff(user):
+                raise HTTPException(403, "the call's agent answers the question")
             raise HTTPException(404, "no such call")
         now = _now()
         row = fu.one(s, c, team_exts(), fu.get_setting(s, fu.SETTING_START))

@@ -3,11 +3,13 @@
 # and restart the `live` service (the live board reads this file only when it starts).
 teams:
   customer_service:
-    extensions: ["104", "119"]
+    extensions: ["104", "119", "114"]   # 114 = Marwan, supervisor who also answers calls (spec 2026-12-01)
     queues: ["6401"]        # customer service queue: callers who hang up while waiting here count as missed
   after_sales:
     extensions: ["116"]
     queues: []
 
 # Supervisors see all team calls in the web screen (and may listen live, Phase 5).
+# A supervisor whose ext is also in a team above works as an agent on his own calls (spec 2026-12-01-supervisor-agent);
+# give him a shift and a `joined` day in shifts.yaml.
 supervisors: ["114"]

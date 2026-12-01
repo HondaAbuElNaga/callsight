@@ -346,9 +346,11 @@ export function PriorityTag({ p }: { p: Priority | null | undefined }) {
 }
 
 export function FollowupPanel({ callId, me, onExpired }: { callId: number; me: Me; onExpired: () => void }) {
-  // supervisors/admins only watch: the agent fills the form and the notes (no form, no note box, no "your task")
-  const staff = me.role === "admin" || me.role === "supervisor";
+  // supervisors/admins only watch: the agent fills the form and the notes (no form, no note box, no "your task").
+  // Spec 2026-12-01: a supervisor whose ext is in the team (114) works as the agent on his OWN calls (view.mine).
+  const staffRole = me.role === "admin" || me.role === "supervisor";
   const [view, setView] = useState<FollowupView | null>(null);
+  const staff = staffRole && !(view?.needed && view.mine);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
   const [busy, setBusy] = useState(false);          // no double save (double click)
@@ -437,7 +439,7 @@ export function FollowupPanel({ callId, me, onExpired }: { callId: number; me: M
     <section className={`panel work step-${STEP_CLASS[view.step]}`}>
       <h3>متابعة المكالمة <span className={`state ${STEP_CLASS[view.step]}`}>{STEP_LABEL[view.step]}</span>
         {view.round > 1 && <span className="muted small"> · الجولة {view.round}</span>}</h3>
-      {!staff && (view.can_edit || noteStep) && <AskBox callId={callId} onExpired={onExpired} />}
+      {!staffRole && (view.can_edit || noteStep) && <AskBox callId={callId} onExpired={onExpired} />}
       {next && <p className="next-action">{staff ? "المطلوب من الموظف" : "المطلوب منك"}: <b>{next}</b></p>}
       {staff && view.history.length === 0 && <p className="muted small">لم يعبّئ الموظف النموذج بعد.</p>}
       {(view.step === "required" || view.step === "overdue") &&

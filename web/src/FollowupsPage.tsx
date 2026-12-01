@@ -194,6 +194,7 @@ export function FollowupsPage({ me, onCalls, onLogout, onExpired }: Props) {
     return () => { alive = false; };
   }, [from, to, agent, state, priority, fail, tick]);
 
+  const mineOk = staff && !!me.ext && agents.some((a) => a.ext === me.ext);
   const now = Date.now();
   const c = data?.counts;
   return (
@@ -256,6 +257,10 @@ export function FollowupsPage({ me, onCalls, onLogout, onExpired }: Props) {
               {agents.map((a) => <option key={a.ext} value={a.ext}>{a.ext} · {a.name}</option>)}
             </select>
           </label>
+        )}
+        {mineOk && (   /* spec 2026-12-01: a supervisor who also answers calls (114) sees his own work in one click */
+          <button type="button" className={agent === me.ext ? "primary" : ""} aria-pressed={agent === me.ext}
+            onClick={() => setAgent(agent === me.ext ? "" : me.ext!)}>متابعاتي</button>
         )}
       </form>
 

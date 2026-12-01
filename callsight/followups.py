@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import and_, case, exists, func, or_, select, true
+from sqlalchemy import and_, case, exists, func, not_, or_, select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
@@ -158,16 +158,29 @@ def after_deadline(end_time: datetime, ext: str | None = None) -> datetime:
     return max(day_end, end + LATE_CALL_EXTRA)
 
 
+def _joined_conditions(exts) -> tuple:
+    """An ext that joined the team later (shifts.yaml `joined`): its calls before that day need no form."""
+    return tuple(not_(and_(Call.agent_ext == e, Call.start_time < j))
+                 for e, j in sorted(shifts.joined_map().items()) if e in set(exts))
+
+
 def needed_conditions(exts, start: date):
     lo = day_bounds(start)[0]
     return (Call.direction == "inbound", Call.status == "answered", Call.agent_ext.in_(list(exts)),
-            Call.talk_seconds > MIN_TALK_SECONDS, Call.start_time >= lo, Call.content_deleted_at.is_(None))
+            Call.talk_seconds > MIN_TALK_SECONDS, Call.start_time >= lo, Call.content_deleted_at.is_(None),
+            *_joined_conditions(exts))
 
 
 def is_needed(call: Call, exts, start: date | None) -> bool:
     return (start is not None and call.direction == "inbound" and call.status == "answered"
             and call.agent_ext in set(exts) and (call.talk_seconds or 0) > MIN_TALK_SECONDS
-            and call.start_time >= day_bounds(start)[0] and call.content_deleted_at is None)
+            and call.start_time >= day_bounds(start)[0] and call.content_deleted_at is None
+            and not _before_joined(call.agent_ext, call.start_time))
+
+
+def _before_joined(ext: str | None, t: datetime) -> bool:
+    j = shifts.joined_at(ext)
+    return j is not None and t < j
 
 
 def _has_number(number: str | None) -> bool:

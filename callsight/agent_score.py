@@ -51,8 +51,12 @@ def final(*parts: int | None) -> float | None:
 
 def window(start: date, end: date, ext: str | None = None) -> tuple[datetime, datetime]:
     """[start, end) days as work days: (start-1) 21:30 .. (end-1) 21:30 Riyadh; an employee with a shift: from the
-    end of his work day before `start` to the end of his work day before `end`."""
-    return shifts.day_start(ext, start), shifts.day_start(ext, end)
+    end of his work day before `start` to the end of his work day before `end`; never before the day he joined."""
+    lo, hi = shifts.day_start(ext, start), shifts.day_start(ext, end)
+    j = shifts.joined_at(ext)            # joined the team later (spec 2026-12-01): counts only from that day
+    if j is not None and lo < j:
+        lo = min(j, hi)
+    return lo, hi
 
 
 def _answering(s: Session, lo, hi, exts: list[str], callers: list[str]) -> dict[str, dict]:

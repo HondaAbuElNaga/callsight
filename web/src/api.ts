@@ -339,7 +339,7 @@ export interface FollowupCounts { forms: number; notes: number; callbacks_today:
 export interface Person { id: number; username: string; role: string; ext: string | null }
 export type FollowupView =
   | { needed: false; enabled: boolean }
-  | (FollowupItem & { needed: true; enabled: true; can_edit: boolean; lock_reason: string | null; options: Person[];
+  | (FollowupItem & { needed: true; enabled: true; mine?: boolean; can_edit: boolean; lock_reason: string | null; options: Person[];
       forward_enabled?: boolean; forward_options?: ForwardOption[]; training_enabled?: boolean });
 // the training look-up (spec "Part 4: the training lookup"): the caller's student record + suggested person
 export interface Placement { branch: string; diploma: string; level: string; section: string; status: string;

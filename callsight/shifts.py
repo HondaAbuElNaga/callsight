@@ -5,7 +5,7 @@ that work day, every missed call counts, no holidays."""
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -31,6 +31,7 @@ class Rules:
     since: date | None                  # new rules apply to calls from this Riyadh day
     holidays: frozenset[int]            # date.weekday() numbers
     shifts: dict[str, Shift]
+    joined: dict[str, date] = field(default_factory=dict)   # ext -> first Riyadh day his calls count (spec 2026-12-01)
 
 
 def _t(v) -> time:
@@ -54,7 +55,10 @@ def parse(data: dict) -> Rules:
         if not (sh.start < sh.day_end <= sh.missed_until and sh.start < sh.form_due):
             raise ValueError(f"shifts.yaml: extension {ext}: times out of order")
         shifts[str(ext)] = sh
-    return Rules(since, hol, shifts)
+    joined = {}
+    for ext, d in (data.get("joined") or {}).items():
+        joined[str(ext)] = d if isinstance(d, date) else date.fromisoformat(str(d))
+    return Rules(since, hol, shifts, joined)
 
 
 def _file() -> Path:
@@ -67,6 +71,18 @@ def rules() -> Rules:
     if not p.exists():
         return Rules(None, frozenset(), {})
     return parse(yaml.safe_load(p.read_text(encoding="utf-8")) or {})
+
+
+def joined_at(ext: str | None) -> datetime | None:
+    """Spec 2026-12-01-supervisor-agent: an extension that joined the team later (114 = the supervisor who also
+    answers calls) counts only from 00:00 Riyadh of its `joined` day: older calls need no form, a missed call
+    before it is not missed, and its KPI % starts there. None = always counted."""
+    d = rules().joined.get(ext or "")
+    return datetime.combine(d, time(0), RIYADH) if d else None
+
+
+def joined_map() -> dict[str, datetime]:
+    return {e: datetime.combine(d, time(0), RIYADH) for e, d in rules().joined.items()}
 
 
 def _since_dt(r: Rules) -> datetime | None:
@@ -138,7 +154,10 @@ def day_start(ext: str | None, d: date) -> datetime:
 
 def missed_counts(ext: str | None, t: datetime) -> bool:
     """Does a call that rang him at `t` and nobody answered count as missed? Only inside his shift
-    (start .. missed_until) on a work day. Old rule: always."""
+    (start .. missed_until) on a work day. Old rule: always. Never before the day he joined the team."""
+    j = joined_at(ext)
+    if j is not None and t < j:
+        return False
     sh = shift_for(ext, t)
     if sh is None:
         return True
