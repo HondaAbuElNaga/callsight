@@ -93,6 +93,11 @@ def register(app: FastAPI, *, DB, Admin, cfg) -> None:
                                                     AppUser.ext == ext, AppUser.id != (user_id or 0))).first()
             if other is not None:
                 raise HTTPException(409, f"extension {ext} already belongs to agent {other.username}")
+        if role != "agent" and ext:       # spec 2026-12-01 review: staff on a team ext act as that ext's agent
+            other = s.scalars(select(AppUser).where(AppUser.role == "agent", AppUser.active.is_(True),
+                                                    AppUser.ext == ext, AppUser.id != (user_id or 0))).first()
+            if other is not None:
+                raise HTTPException(409, f"extension {ext} belongs to agent {other.username}: a supervisor needs his own")
 
     # ---------- users ----------
 

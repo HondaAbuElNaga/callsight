@@ -9,5 +9,5 @@
 - [x] 6. Web: form/notes/search on own calls for staff; no AskBox there; «مكالماتي» + «متابعاتي» buttons. → done
 - [x] 7. Docs: `docs/permissions.md` (supervisor with team ext), roadmap. → permissions.md + docs/supervisor-as-agent.md
 - [x] 8. Verify: full pytest + web build in Docker; tick acceptance criteria. → 1083 passed, 9 skipped, 1 failed (test_llm_config_from_env: fails on main too, local .env); web `tsc -b && vite build` OK in Docker
-- [ ] 9. 3-agent review (bugs, security, accuracy); fix confirmed findings.
-- [ ] 10. User says "ok push" → push to main (= live deploy), restart `live`, test with the 114 login.
+- [x] 9. 3-agent review (bugs, security, accuracy); fix confirmed findings. → 3 reviewers: 9 findings (3 medium, 6 low), all confirmed and fixed (roadmap one → task 10); full pytest 1087 passed (same 1 unrelated local-.env failure)
+- [ ] 10. Roadmap line; set `joined` to the go-live day; user says "ok push" → push to main (= live deploy), restart `live`, test with the 114 login.

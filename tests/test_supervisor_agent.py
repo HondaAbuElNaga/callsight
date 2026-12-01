@@ -15,6 +15,7 @@ from callsight.ingest.classify import TeamConfig
 from test_agent_supervisor_api import env, login, switch_on  # noqa: F401  (env is a fixture)
 from test_api import engine  # noqa: F401
 from test_followups import mk, s, start_on, user  # noqa: F401  (s is a fixture)
+from test_forward_d2 import fs  # noqa: F401  (fixture)
 from test_shifts import THU, TUE, WED, at, missed
 
 TEAM114 = TeamConfig(ext_team={"104": "customer_service", "119": "customer_service", "114": "customer_service",
@@ -155,3 +156,71 @@ def test_my_followups_filter_shows_only_114(env114):
     mine = client.get(f"/api/followups?{q}&agent=114").json()
     assert {i["call_id"] for i in mine["items"]} == {ids["mine"]}
     assert ids["mine"] in {i["call_id"] for i in allv["items"]} and len(allv["items"]) > 1
+
+
+# ---------- review fixes (2026-12-01) ----------
+
+def test_supervisor_still_fixes_others_forms_but_his_own_follow_agent_locks(env114):
+    """Staff may fix any agent's form (as before this spec); on his OWN call 114 gets the agent's locks."""
+    client, Session, ids, *_ = env114
+    login(client, "boss")
+    assert client.put(f"/api/calls/{ids['own']}/followup", json=_form()).status_code == 200    # 119's: override
+    late = {"what_happened": "سيرسل الإيصال", "solved": False, "priority": "medium", "responsible_kind": "user",
+            "responsible_user_id": asa.boss_id(Session)}
+    assert client.put(f"/api/calls/{ids['mine']}/followup", json=late).status_code == 200
+    asa.old_times(Session, ids["mine"], minutes=-60)            # his callback time passed an hour ago
+    r = client.put(f"/api/calls/{ids['mine']}/followup", json=late)
+    assert r.status_code == 403 and "callback" in r.json()["detail"]
+    assert client.get(f"/api/calls/{ids['mine']}/followup").json()["can_edit"] is False
+
+
+def test_a_supervisor_on_an_agents_ext_is_never_that_agent(env114):
+    """Security review: a staff account given 119's ext (an agent holds it) must not act as 119."""
+    client, Session, ids, *_ = env114
+    from callsight.api import auth
+    with Session() as ses:
+        auth.create_user(ses, "boss119", asa.PASSWORD, "supervisor", "119")
+    login(client, "boss119")
+    assert client.get(f"/api/calls/{ids['own']}/followup").json()["mine"] is False
+    assert client.post(f"/api/calls/{ids['own']}/forward/messages", json={"kind": "seen"}).status_code == 403
+    login(client, "root")
+    r = client.post("/api/admin/users", json={"username": "nour", "role": "supervisor", "ext": "119"})
+    assert r.status_code == 409
+    assert client.post("/api/admin/users", json={"username": "nour", "role": "supervisor", "ext": "120"}).status_code == 200
+
+
+def test_his_note_on_his_forwarded_call_goes_on_the_ticket(fs):  # noqa: F811
+    from sqlalchemy import select
+    from callsight.db.models import ForwardMessage
+    from test_followups import at as fat
+    from test_forward_d2 import sent_form
+    ses, path = fs
+    c, _ = sent_form(ses, path, forwarded=fat(11))
+    c.agent_ext = "114"
+    ses.flush()
+    marwan = user(ses, "marwan", "supervisor", "114")
+    data = {"round": 2, "what_happened": "العميل أرسل الإيصال", "solved": False, "responsible_kind": "forward",
+            "expected_at": fat(15)}
+    fu.add_note(ses, c, data, marwan, ["104", "114", "119", "116"], now=fat(12), as_agent=True)
+    m = ses.scalars(select(ForwardMessage).where(ForwardMessage.call_id == c.id)).one()
+    assert (m.kind, m.created_by) == ("note", marwan.id)
+
+
+@pytest.mark.shifts
+def test_kpi_page_lists_114_and_its_tables_start_on_the_joined_day(s, monkeypatch):  # noqa: F811
+    from callsight import kpi
+    from callsight.kpi import Period
+    _joined(monkeypatch)
+    start_on(s, date(2026, 11, 30))
+    mk(s, "O1", at(14, 0, TUE), agent="114", talk=1500)           # before he joined
+    missed(s, "M0", at(14, 0, TUE), "0501111111", "114")
+    mk(s, "N1", at(14, 0, WED), agent="114", talk=120)
+    mk(s, "Y1", at(14, 0, TUE), agent="119", talk=60)
+    s.commit()
+    rep = kpi.report(s, Period("range", TUE, THU), TEAM114, now=at(12, 0, date(2026, 12, 7)), with_agent_score=True)
+    assert {"104", "114", "119"} <= set(rep["agent_score"]["agents"])
+    row = {r["ext"]: r for r in rep["agents"]}["114"]
+    assert (row["calls"], row["missed_rings"], row["aht"]) == (1, 0, 120.0)
+    assert {r["ext"]: r for r in rep["agents"]}["119"]["calls"] == 1
+    one = kpi.compute(s, TUE, THU, teams=TEAM114, agent="114")
+    assert sum(d["answered"] for d in one["days"]) == 1

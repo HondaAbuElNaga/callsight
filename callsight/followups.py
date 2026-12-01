@@ -957,8 +957,8 @@ def kpi(s: Session, lo: datetime, hi: datetime, exts: list[str], now: datetime |
 
 # ---------- notes after a callback (follow-up stages spec) ----------
 
-def add_note(s: Session, call: Call, data: dict, user: AppUser, exts, now: datetime | None = None
-             ) -> CallFollowupNote:
+def add_note(s: Session, call: Call, data: dict, user: AppUser, exts, now: datetime | None = None,
+             as_agent: bool = False) -> CallFollowupNote:
     """Append the note of the current round. Only when the step is note_needed; `data["round"]` must be the round
     the page showed (a second click or an old page gets 409 instead of a second note)."""
     now = now or _utcnow()
@@ -978,8 +978,9 @@ def add_note(s: Session, call: Call, data: dict, user: AppUser, exts, now: datet
                          expected_at=clean["expected_at"], callback_at=clean["callback_at"],
                          created_by=user.id, created_at=now)
     s.add(n)
-    if (forwarded(row.form) and (clean["what_happened"] or "").strip() and user.role == "agent" and user.ext
-            and user.ext == call.agent_ext):
+    own = user.role == "agent" and user.ext and user.ext == call.agent_ext
+    if forwarded(row.form) and (clean["what_happened"] or "").strip() and (own or as_agent):
+        # as_agent: a supervisor on his own call (114, spec 2026-12-01; the API checks his ext)
         # D3: the note is written on the ticket too (the person holding it sees the update)
         s.add(ForwardMessage(call_id=call.id, kind="note", text=clean["what_happened"].strip()[:600],
                              created_by=user.id, created_at=now, status="pending"))

@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import bindparam, func, select, text
 from sqlalchemy.orm import Session
 
+from . import shifts
 from .config import RIYADH
 from .db.models import Agent, Call, CallLeg, KpiSnapshot, ReconcileRun
 from .followups import early_hangup_sql
@@ -198,7 +199,7 @@ def _missed_rings(s: Session, lo, hi, exts) -> dict[str, int]:
 
 _NORM = "right(regexp_replace({0}.customer_number, '[^0-9]', '', 'g'), 9)"
 _REPEATS = text(f"""
-SELECT c.id, c.customer_number, {_NORM.format('c')} AS num,
+SELECT c.id, c.customer_number, c.start_time, {_NORM.format('c')} AS num,
   (SELECT p.agent_ext FROM call p
     WHERE p.team = c.team AND p.direction IN ('inbound', 'outbound') AND p.status = 'answered'
       AND {_NORM.format('p')} = {_NORM.format('c')}
@@ -258,9 +259,18 @@ def compute(session: Session, start: date, end: date, *, teams: TeamConfig, team
     lo, hi = day_bounds(start)[0], day_bounds(end)[0]
     inbound, by_status = _team_inbound(session, lo, hi, names)
     repeat_rows = _repeats(session, lo, hi, names)
-    credited = [r.credited for r in repeat_rows]
-    a_in, a_out = _agent_inbound(session, lo, hi, exts), _agent_outbound(session, lo, hi, exts)
-    missed = _missed_rings(session, lo, hi, exts)
+    # spec 2026-12-01: an ext that joined the team later (shifts.yaml `joined`, 114) counts only from that day
+    joined = {e: j for e, j in shifts.joined_map().items() if e in exts}
+    credited = [None if r.credited in joined and r.start_time < joined[r.credited] else r.credited
+                for r in repeat_rows]
+    by_lo: dict = {}
+    for e in exts:
+        by_lo.setdefault(min(max(lo, joined[e]), hi) if e in joined else lo, []).append(e)
+    a_in, a_out, missed = {}, {}, {}
+    for e_lo, es in by_lo.items():
+        a_in.update(_agent_inbound(session, e_lo, hi, es))
+        a_out.update(_agent_outbound(session, e_lo, hi, es))
+        missed.update(_missed_rings(session, e_lo, hi, es))
     names_by_ext = dict(session.execute(select(Agent.ext, Agent.name).where(Agent.ext.in_(exts))).all())
     rows = [{"ext": e, "name": names_by_ext.get(e) or "", "team": teams.ext_team[e],
              "calls": a_in.get(e, (0, None))[0], "aht": a_in.get(e, (0, None))[1], "missed_rings": missed.get(e, 0),
@@ -279,9 +289,10 @@ def compute(session: Session, start: date, end: date, *, teams: TeamConfig, team
         by_status = None
     summary["satisfaction"] = None   # Phase 3: shown as "غير متاح", never 0
     if agent is not None:
-        repeat_rows = [r for r in repeat_rows if r.credited == agent]
+        repeat_rows = [r for r, c in zip(repeat_rows, credited) if c == agent]
+    a_lo = min(max(lo, joined[agent]), hi) if agent in joined else lo
     return {"summary": summary, "agents": rows, "by_status": by_status, "top_repeaters": _top_repeaters(repeat_rows),
-            "days": _days(session, period_days, lo, hi, names, agent)}
+            "days": _days(session, period_days, a_lo, hi, names, agent)}
 
 
 def data_trusted(session: Session, need: int = TRUSTED_DAYS, today: date | None = None) -> bool:

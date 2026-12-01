@@ -47,8 +47,9 @@ employee KPI % like 119.
    before.
 
 ## Acceptance criteria
-- [x] Test: a supervisor with ext 114 (114 in the team) can save the form and a note on a 114 call; gets 403/blocked
-  on a 119 call's form, like today.
+- [x] Test: a supervisor with ext 114 (114 in the team) saves the form and a note on a 114 call, with the agent's
+  locks there (callback passed → 403); on a 119 call he only watches in the page (the server still lets staff fix
+  any form, as before this spec).
 - [x] Test: a 114 call from before the start day needs no form and is not a missed call; one from after needs both.
 - [x] Test: 114 missed calls count only inside his shift; Friday doesn't count.
 - [x] Test: `/api/calls/{id}/ask` on his own call is refused; an agent on 119 can still ask 114.
@@ -73,3 +74,10 @@ employee KPI % like 119.
 ## Open questions (my recommendation first)
 1. Marwan's shift: **same as 119 (13:00–21:30)**, or other hours?
 2. Start day: **the day it goes live** (old 114 calls ignored), or also load the last 7 days?
+
+## Review (2026-12-01, 3 agents) → fixed
+- One server rule `works_as_agent` (api/work.py): a staff account is a call's agent only when his ext is a team ext
+  that no active agent account holds; the admin page refuses a supervisor on an agent's ext (security).
+- His own calls follow the agent's locks (form deadline, passed callback); others' forms: supervisor override as before.
+- His note on his own forwarded call is written on the ticket, like an agent's.
+- KPI agents table / PDFs / one-agent days also start on the joined day (kpi.compute), repeats before it unattributed.

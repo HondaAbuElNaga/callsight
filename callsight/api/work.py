@@ -108,6 +108,16 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
     def staff(user: AppUser) -> bool:
         return user.role in auth.STAFF_ROLES
 
+    def works_as_agent(s: Session, user: AppUser, c: Call) -> bool:
+        """Spec 2026-12-01: the user is this call's agent. A staff account (114) counts only when his ext is a team ext
+        that no active agent account holds (review: a supervisor given 119's ext must not act as 119)."""
+        if user.ext is None or c.agent_ext != user.ext:
+            return False
+        if not staff(user):
+            return True
+        return user.ext in cfg.teams().ext_team and s.scalar(select(AppUser.id).where(
+            AppUser.active.is_(True), AppUser.role == "agent", AppUser.ext == user.ext).limit(1)) is None
+
     def owned_call(s: Session, call_id: int, user: AppUser) -> Call:
         c = visible_call(s, call_id, visible_scope(user))
         if c is None:
@@ -127,16 +137,17 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
         on = cfg.forward_enabled()
         sent = row.form is not None and row.form.forward_status == "sent"
         why = "forwarded to the branch supervisor: the form can no longer change" if sent else None
-        why = why or may_edit(row.form, c, user, now)
-        mine = user.ext is not None and c.agent_ext == user.ext      # spec 2026-12-01: a supervisor's own call
+        mine = works_as_agent(s, user, c)       # spec 2026-12-01: a supervisor's own call (114)
+        why = why or may_edit(row.form, c, user, now, mine)
         return {"needed": True, "enabled": True, **d, "mine": mine, "can_edit": why is None, "lock_reason": why,
                 "options": fu.responsible_options(s), "forward_enabled": on,
                 "forward_options": forward.options(s) if on else [],
                 "training_enabled": cfg.training_lookup is not None}
 
-    def may_edit(form, c: Call, user: AppUser, now: datetime) -> str | None:
-        """None = may save. Agents: own call, before the form deadline, and never once the callback time passed."""
-        if staff(user):
+    def may_edit(form, c: Call, user: AppUser, now: datetime, mine: bool = False) -> str | None:
+        """None = may save. Agents: own call, before the form deadline, and never once the callback time passed.
+        Staff may fix any form, except on their OWN calls (114, spec 2026-12-01): there the agent's locks apply."""
+        if staff(user) and not mine:
             return None
         if c.agent_ext != user.ext:
             return "not your call"
@@ -175,7 +186,7 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
         row = fu.one(s, c, team_exts(), fu.get_setting(s, fu.SETTING_START)) if own else None
         if row is None:
             raise HTTPException(404, "no follow-up form on this call")
-        if may_edit(row.form, c, user, _now()) is not None:     # shown on an open form only (review)
+        if may_edit(row.form, c, user, _now(), works_as_agent(s, user, c)) is not None:     # shown on an open form only (review)
             raise HTTPException(403, "the form is closed")
         from .. import training_api
         if q is not None:
@@ -210,7 +221,7 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
             raise HTTPException(422, "بعد الملاحظات: اختر مشرفًا آخر هنا، أو اكتب ملاحظة للإجابات الأخرى")
         if has_notes and not fu.forward_failed(form):
             raise HTTPException(409, "notes after a callback exist: the form can no longer change")
-        why = may_edit(form, c, user, now)        # a late FIRST form is allowed (it counts as late)
+        why = may_edit(form, c, user, now, works_as_agent(s, user, c))   # a late FIRST form is allowed (counts late)
         if why:
             raise HTTPException(403, why)
         try:
@@ -232,7 +243,7 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
             raise HTTPException(404, "no such call")       # a shared call of a colleague: not even confirmed
         now = _now()
         try:
-            fu.add_note(s, c, body.model_dump(), user, team_exts(), now)
+            fu.add_note(s, c, body.model_dump(), user, team_exts(), now, as_agent=works_as_agent(s, user, c))
         except fu.NoteConflict as exc:
             s.rollback()
             raise HTTPException(409, str(exc)) from None
@@ -247,7 +258,7 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
         the ticket. "seen" closes the questions shown without writing anything there. Supervisors only watch."""
         from ..db.models import ForwardMessage
         c = owned_call(s, call_id, user)
-        if user.ext is None or c.agent_ext != user.ext:     # staff: only on his own call (114, spec 2026-12-01)
+        if not works_as_agent(s, user, c):     # staff: only on his own call (114, spec 2026-12-01)
             if staff(user):
                 raise HTTPException(403, "the call's agent answers the question")
             raise HTTPException(404, "no such call")
