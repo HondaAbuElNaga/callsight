@@ -1,6 +1,6 @@
 # 114 (Marwan) = supervisor and agent with one login (2026-12-01)
 
-Status: approved (2026-12-01)
+Status: done (2026-12-01, pushed to main)
 
 User's answers (2026-12-01): shift = same as 119; start day = the go-live day (old 114 calls ignored).
 Built note: the start day lives in `config/shifts.yaml` `joined:` (next to his shift, read by the same cached

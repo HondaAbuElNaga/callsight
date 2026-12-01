@@ -4,6 +4,8 @@
 
 **Current position (2026-11-18) — START HERE in a new session:**
 
+- **2026-12-01 114 = supervisor + agent with one login** (`specs/2026-12-01-supervisor-agent/spec.md`, how-to `docs/supervisor-as-agent.md`): Marwan on ext 114 keeps his supervisor login and works as the agent on his own calls (form, notes, forward answers, agent locks), «مكالماتي» / «متابعاتي», KPI %, missed calls and shift like 119, counted from `joined` 2026-12-02. LIVE 2026-12-01.
+
 - **2026-11-23 customer-service employee KPI %** (`specs/2026-11-23-agent-kpi/spec.md`): panel «نسبة KPI لموظف خدمة العملاء» on the KPI page = average of answering + recall, on-time forms, AHT bands (each rounded up to 10). Work day ends 21:30: form due 21:30 (call after 21:30 → next day 21:30) for calls from `DEADLINE_2130_FROM`. LIVE 2026-11-23 (pushed to main).
 - **2026-11-23 forwards page «يحتاج متابعة الآن»**: counts (whatever the dates) of late / due within 4 h / send failed, stuck or chain stopped / ticket close failed in the ERP («أغلقتها يدويًا هناك» mark) / open + high / questions waiting for our agent; click = the list, most urgent first. Lines get «الوقت المتبقي» and «مكرر ×n» (same customer, 30 days). Migration 0030.
 - **2026-11-22 supervisor close of a forwarded problem** (`docs/followup-form-and-forward.md`, «Supervisor close»): staff pick who in the chain solved it (KPI point, on time only within his 24 h), the ticket closes in the ERP by the worker. Migration 0029. LIVE 2026-11-22 (e1480af).
