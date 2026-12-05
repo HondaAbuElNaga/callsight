@@ -127,17 +127,6 @@ def test_agents_and_admin_are_unchanged(env114):
     assert client.get(f"/api/calls/{ids['mine']}/followup").json()["mine"] is False
 
 
-def test_forward_answer_only_on_his_own_call(env114):
-    client, _, ids, *_ = env114
-    login(client, "boss")
-    r = client.post(f"/api/calls/{ids['own']}/forward/messages", json={"kind": "seen"})
-    assert r.status_code == 403                                  # 119's call: the agent answers
-    r = client.post(f"/api/calls/{ids['mine']}/forward/messages", json={"kind": "seen"})
-    assert r.status_code == 409                                  # his call: allowed, but no ticket here
-    login(client, "root")
-    assert client.post(f"/api/calls/{ids['mine']}/forward/messages", json={"kind": "seen"}).status_code == 403
-
-
 def test_114_never_asks_himself_and_agents_still_ask_him(env114):
     client, _, ids, *_ = env114
     login(client, "boss")
@@ -182,7 +171,6 @@ def test_a_supervisor_on_an_agents_ext_is_never_that_agent(env114):
         auth.create_user(ses, "boss119", asa.PASSWORD, "supervisor", "119")
     login(client, "boss119")
     assert client.get(f"/api/calls/{ids['own']}/followup").json()["mine"] is False
-    assert client.post(f"/api/calls/{ids['own']}/forward/messages", json={"kind": "seen"}).status_code == 403
     login(client, "root")
     r = client.post("/api/admin/users", json={"username": "nour", "role": "supervisor", "ext": "119"})
     assert r.status_code == 409

@@ -66,7 +66,6 @@ R = read, W = write. "own" = only calls of the agent's own extension.
 | GET/PUT /api/calls/{id}/followup | follow-up form | R/W | R/W | R/W own |
 | GET /api/calls/{id}/student | training look-up of the caller | R | R | R own |
 | POST /api/calls/{id}/followup/notes | add a note | W | W | W own |
-| POST /api/calls/{id}/forward/messages | answer the person holding a forwarded problem | ❌ (only the call's agent) | ❌ (W own call when his ext is a team ext: 114) | W own |
 | PUT /api/calls/{id}/my-note | private reminder (nobody else reads it) | W | W | W own |
 | GET /api/calls/{id}/shares | the chats of one call (closed ones are gone) | R | R | R (own open chats) |
 | POST /api/calls/{id}/shares, DELETE /api/shares/{id} | start a chat with an agent about a call / remove it | W | W | ❌ |

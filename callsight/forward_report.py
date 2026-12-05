@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .config import RIYADH
 from .db.models import Agent, Call, CallFollowup, CallFollowupNote, ForwardEvent, ForwardHop, ForwardPerson
-from .forward import WATCH_MAX, _sup_calls, closed, covered, digits9, proof
+from .forward import WATCH_MAX, _sup_calls, closed, digits9, proof
 
 LIST_LIMIT = 500
 MAX_DAYS = 366
@@ -36,7 +36,7 @@ SOON = timedelta(hours=4)            # "due soon": the holder's 24 h ends within
 STUCK = timedelta(minutes=15)        # a send still waiting this long after the agent's save = stuck
 REPEAT_DAYS = 30                     # "repeat customer": another forwarded problem in the 30 days before
 NOW_DAYS = 90                        # a failed send / stopped chain older than this leaves "needs action now"
-NEEDS = ("late", "soon", "send", "erp_close", "high", "questions")
+NEEDS = ("late", "soon", "send", "erp_close", "high")
 
 
 def _fetch(s: Session, *where):
@@ -109,24 +109,6 @@ def _when(f: CallFollowup) -> datetime:
     return f.forwarded_at or f.updated_at
 
 
-def _asking(s: Session, call_ids: set[int]) -> set[int]:
-    """The calls whose ticket holds a question our agent has not answered yet (D3: the agent's job)."""
-    from .db.models import ForwardMessage
-    from .forward import open_questions
-    if not call_ids:
-        return set()
-    evs: dict[int, list] = defaultdict(list)
-    for e in s.scalars(select(ForwardEvent).where(ForwardEvent.call_id.in_(call_ids), or_(
-            ForwardEvent.kind == "followup", and_(ForwardEvent.kind == "event", ForwardEvent.type == "created")))
-                       .order_by(ForwardEvent.id)):              # questions + who "we" are: all open_questions reads
-        evs[e.call_id].append(e)
-    msgs: dict[int, list] = defaultdict(list)
-    if evs:
-        for m in s.scalars(select(ForwardMessage).where(ForwardMessage.call_id.in_(set(evs)))):
-            msgs[m.call_id].append(m)
-    return {cid for cid, es in evs.items() if open_questions(es, msgs.get(cid, []))}
-
-
 def _repeats(s: Session, rows) -> dict[int, int]:
     """Per call: how many OTHER problems of the same customer were forwarded in the 30 days before this one."""
     if not rows:
@@ -152,21 +134,18 @@ def _repeats(s: Session, rows) -> dict[int, int]:
     return out
 
 
-def hop_due(h: ForwardHop, now: datetime, waits: list[tuple[datetime, datetime]] | None = None) -> datetime:
-    """When this holder's time ends, as the chain / the KPI see it: 24 clock hours (levels 1-2 then move on);
-    a branch supervisor who closed the ticket waits for OUR check of his call, up to 24 h more (forward.advance);
-    a manager (never passed on) is judged on his own time: the waits for our agent's answer are added (D4)."""
+def hop_due(h: ForwardHop, now: datetime) -> datetime:
+    """When this holder's time ends, as the chain / the KPI see it: 24 clock hours for everyone (user 2026-12-05: no
+    time off for a question to our agent); a branch supervisor who closed the ticket waits for OUR check of his
+    call, up to 24 h more (forward.advance)."""
     from .forward import HOP_TIME
     due = h.sent_at + HOP_TIME
     if h.level == 2 and closed(h):
         due += HOP_TIME
-    if h.level == 3 and waits:
-        due += timedelta(seconds=_overlap(waits, h.sent_at, now))
     return due
 
 
-def _chain(hs: list[ForwardHop], people: dict, now: datetime, open_state: bool,
-           waits: list[tuple[datetime, datetime]] | None = None) -> list[dict]:
+def _chain(hs: list[ForwardHop], people: dict, now: datetime, open_state: bool) -> list[dict]:
     """Who held it, one step per level in order (employee -> branch supervisor -> managers): the names, the step's
     result, how long it stayed there (ended steps), and for the step holding it now its 24 h end."""
     out = []
@@ -180,7 +159,7 @@ def _chain(hs: list[ForwardHop], people: dict, now: datetime, open_state: bool,
         ends = [e for e in (hop_end(h, now) for h in g if h.result in ("solved", "passed_on", "closed_by_other")) if e]
         end = None if now_here else (min(ends) if ends else None)
         live = [h for h in g if h.result == "open" and h.sent_at]
-        due = min((hop_due(h, now, waits) for h in live), default=None) if now_here else None
+        due = min((hop_due(h, now) for h in live), default=None) if now_here else None
         out.append({"level": level, "names": [people[h.person_id].name for h in g if h.person_id in people
                               and h.result not in ("failed", "pending")],    # copies never made: not with them
                     "result": result, "now": now_here, "sent_at": _iso(start), "due": _iso(due),
@@ -189,8 +168,7 @@ def _chain(hs: list[ForwardHop], people: dict, now: datetime, open_state: bool,
 
 
 def _line(f: CallFollowup, c: Call, hs: list[ForwardHop], people: dict, names: dict, now: datetime | None = None,
-          asking: set[int] | None = None, repeats: dict[int, int] | None = None,
-          waits: dict[int, list] | None = None) -> dict:
+          repeats: dict[int, int] | None = None) -> dict:
     from .forward import ERR_ENDED, ERR_NO_NEXT
     now = now or datetime.now(timezone.utc)
     solved = [h for h in hs if h.result == "solved"]
@@ -203,7 +181,7 @@ def _line(f: CallFollowup, c: Call, hs: list[ForwardHop], people: dict, names: d
     state = _state(hs, f)
     # the holders' deadline: the earliest end of a 24 h among the people holding it now (the top level)
     holding = [h for h in open_ if h.level == top and h.result == "open" and h.sent_at] if state == "open" else []
-    due = min((hop_due(h, now, (waits or {}).get(c.id)) for h in holding), default=None)
+    due = min((hop_due(h, now) for h in holding), default=None)
     stopped = any(h.error == ERR_NO_NEXT for h in holding)           # nobody linked to pass it to
     needs = []
     if due is not None and now >= due:
@@ -216,8 +194,6 @@ def _line(f: CallFollowup, c: Call, hs: list[ForwardHop], people: dict, names: d
         needs.append("erp_close")
     if state == "open" and f.priority == "high":
         needs.append("high")
-    if state == "open" and asking and c.id in asking:
-        needs.append("questions")
     return {
         "call_id": c.id, "customer_number": c.customer_number, "agent_ext": c.agent_ext,
         "agent_name": names.get(c.agent_ext or "", ""), "priority": f.priority, "ticket_number": f.forward_ticket_number,
@@ -229,7 +205,7 @@ def _line(f: CallFollowup, c: Call, hs: list[ForwardHop], people: dict, names: d
         "solved_by": ({"name": people[s_hop.person_id].name if s_hop.person_id in people else None,
                        "level": s_hop.level} if s_hop else None),
         "solved_at": _iso(end), "seconds_to_solve": took,
-        "due": _iso(due), "chain": _chain(hs, people, now, state == "open", (waits or {}).get(c.id)),
+        "due": _iso(due), "chain": _chain(hs, people, now, state == "open"),
         "needs": needs, "repeat": (repeats or {}).get(c.id, 0),
         "waiting_check": any(h.level == 2 and closed(h) for h in holding),   # closed; our check of his call is due
         "hop_error": next((h.error for h in holding if h.error), None),
@@ -248,12 +224,7 @@ def listing(s: Session, start: date, end: date, *, state: str | None = None, lev
     shown_people = cur_people if need else people
     people = {**people, **cur_people}
     names = dict(s.execute(select(Agent.ext, Agent.name)).all())
-    open_ids = ({c.id for f, c in rows if _state(hops.get(c.id, []), f) == "open"}
-                | {c.id for f, c in cur if _state(cur_hops.get(c.id, []), f) == "open"})
-    asking = _asking(s, open_ids)
-    qs, ans, solved_at = _questions(s, open_ids)
-    waits = _waits(qs, ans, solved_at, now)
-    now_lines = [_line(f, c, cur_hops.get(c.id, []), people, names, now, asking, waits=waits) for f, c in cur]
+    now_lines = [_line(f, c, cur_hops.get(c.id, []), people, names, now) for f, c in cur]
     attention = {k: sum(k in x["needs"] for x in now_lines) for k in NEEDS}
     if need:
         src, src_hops = [(f, c) for (f, c), x in zip(cur, now_lines) if need in x["needs"]], cur_hops
@@ -268,7 +239,7 @@ def listing(s: Session, start: date, end: date, *, state: str | None = None, lev
             continue
         if level and max((h.level for h in hs), default=0) != level:
             continue
-        line = _line(f, c, hs, people, names, now, asking, repeats, waits)
+        line = _line(f, c, hs, people, names, now, repeats)
         if branch and line["first"]["branch"] != branch:            # the branch it was sent to
             continue
         if person_id and not (any(h.person_id == person_id for h in hs) or f.forward_person_id == person_id):
@@ -420,7 +391,6 @@ LATE_REASON = {"passed_on": "لم تُحل خلال 24 ساعة فانتقلت �
                "solved": "حلّها بعد مرور 24 ساعة", "closed_by_other": "لم يحلّها خلال 24 ساعة (حلّها غيره بعد ذلك)"}
 PROOF_AR = {"no_call": "لم يتصل بالعميل", "not_answered": "لم يرد العميل", "short": "المكالمة 60 ثانية أو أقل",
             "waiting_score": "بانتظار تقييم الرضا", "low_score": "الرضا 7 أو أقل", "no_ext": "لا توجد تحويلة"}
-ANSWERED = ("pending", "waiting", "sent", "done")     # a failed answer never reached the ticket: not an answer
 
 
 def hop_end(h: ForwardHop, now: datetime, other_end: datetime | None = None) -> datetime | None:
@@ -435,98 +405,31 @@ def hop_end(h: ForwardHop, now: datetime, other_end: datetime | None = None) -> 
     return now if h.result == "open" else None
 
 
-def _overlap(spans: list[tuple[datetime, datetime]], lo: datetime, hi: datetime) -> float:
-    """Seconds of [lo, hi] covered by the spans (overlapping spans counted once)."""
-    cut = sorted((max(a, lo), min(b, hi)) for a, b in spans if b > lo and a < hi)
-    total, cur_a, cur_b = 0.0, None, None
-    for a, b in cut:
-        if cur_b is None or a > cur_b:
-            if cur_b is not None:
-                total += (cur_b - cur_a).total_seconds()
-            cur_a, cur_b = a, b
-        else:
-            cur_b = max(cur_b, b)
-    if cur_b is not None:
-        total += (cur_b - cur_a).total_seconds()
-    return total
-
-
-def held_seconds(h: ForwardHop, now: datetime, waits: list[tuple[datetime, datetime]],
-                 other_end: datetime | None = None) -> float | None:
-    """His own time (req 20 "fair time split"): from getting it to the end of his turn, minus the time a question
-    of the ticket waited for OUR agent's answer."""
+def held_seconds(h: ForwardHop, now: datetime, other_end: datetime | None = None) -> float | None:
+    """His time: from getting it to the end of his turn, on the clock (user 2026-12-05: no time off for a question
+    to our agent)."""
     end = hop_end(h, now, other_end)
     if h.sent_at is None or end is None:
         return None
-    return max(0.0, (end - h.sent_at).total_seconds() - _overlap(waits, h.sent_at, end))
+    return max(0.0, (end - h.sent_at).total_seconds())
 
 
-def late_reason(h: ForwardHop, now: datetime, waits: list[tuple[datetime, datetime]] | None = None,
-                other_end: datetime | None = None) -> str | None:
+def late_reason(h: ForwardHop, now: datetime, other_end: datetime | None = None) -> str | None:
     """A late hop (spec D4: "each hop that ran out of 24 h counts as a late hop for that person"): his own time
-    (without our agent's answer waits) went over 24 h without his solve. None = not late."""
+    went over 24 h without his solve. None = not late."""
     from .forward import HOP_TIME
-    own = held_seconds(h, now, waits or [], other_end)
+    own = held_seconds(h, now, other_end)
     if own is None or own < HOP_TIME.total_seconds() or (h.result == "open" and own == HOP_TIME.total_seconds()):
         return None
     return LATE_REASON.get(h.result)
 
 
-def _questions(s: Session, call_ids: set[int]) -> tuple[dict, dict, dict]:
-    """For these calls: the questions (followup items by others, oldest first), the agent's answers/seen marks
-    that reached the ticket, and when the chain was solved (it ends every question)."""
-    from .db.models import ForwardMessage
-    from .forward import is_question
-    qs: dict[int, list[ForwardEvent]] = defaultdict(list)
-    ans: dict[int, list] = defaultdict(list)
-    solved_at: dict[int, datetime] = {}
-    if not call_ids:
-        return qs, ans, solved_at
-    created: dict[int, set[str]] = defaultdict(set)
-    events = list(s.scalars(select(ForwardEvent).where(ForwardEvent.call_id.in_(call_ids),
-                                                       ForwardEvent.kind.in_(("event", "followup")))))
-    for e in events:
-        if e.type == "created" and e.actor:
-            created[e.call_id].add(e.actor)
-    for e in sorted(events, key=lambda x: (x.seen_at, x.id)):
-        if is_question(e, created[e.call_id]):
-            qs[e.call_id].append(e)
-    for m in s.scalars(select(ForwardMessage).where(ForwardMessage.call_id.in_(call_ids),
-                                                    ForwardMessage.kind.in_(("answer", "seen")),
-                                                    ForwardMessage.status.in_(ANSWERED))
-                       .order_by(ForwardMessage.created_at, ForwardMessage.id)):
-        ans[m.call_id].append(m)
-    for cid, at_ in s.execute(select(ForwardHop.call_id, func.coalesce(ForwardHop.decided_at, ForwardHop.ended_at))
-                              .where(ForwardHop.call_id.in_(call_ids), ForwardHop.result == "solved")):
-        if at_ is not None and (cid not in solved_at or at_ < solved_at[cid]):
-            solved_at[cid] = at_
-    return qs, ans, solved_at
-
-
-def _waits(qs, ans, solved_at, now) -> dict[int, list[tuple[datetime, datetime]]]:
-    """Per call: each question's wait for the agent (read -> his answer, or the solve / now)."""
-    out: dict[int, list] = {}
-    for cid, items in qs.items():
-        spans = []
-        for q in items:
-            a = next((m.created_at for m in ans.get(cid, []) if covered(q, m)), None)
-            end = min(x for x in (a, solved_at.get(cid), now) if x is not None)
-            if end > q.seen_at:
-                spans.append((q.seen_at, end))
-        out[cid] = spans
-    return out
-
-
-def people_kpi(s: Session, start: date, end: date, now: datetime | None = None, agent: str | None = None) -> dict:
-    """Req 20 with the forward chain, show-only. By the day each person GOT the problem (Saudi days):
-    - people: per person and level: received, solved, solved in 24 h (+ % of the decided ones), average time to
-      solve, late (mistakes) with one line each. His time = his own (a question waiting for our agent's answer is
-      not on his clock). A branch supervisor's close that waits only for OUR satisfaction score is not his mistake.
-    - agents: questions read in the period, answered on time / late / still waiting (the form rule: by 21:30 that
-      day, or 21:30 the next day for a question read after 21:30); a solve before the deadline ends the question. "Seen, no
-      answer needed" counts as an answer, a failed one does not.
-    `agent` = an extension: the agents table shows only him (the people table stays whole)."""
-    from .followups import after_deadline
+def people_kpi(s: Session, start: date, end: date, now: datetime | None = None) -> dict:
+    """Req 20 with the forward chain, show-only. By the day each person GOT the problem (Saudi days): per person and
+    level: received, solved, solved in 24 h (+ % of the decided ones), average time to solve, late (mistakes) with
+    one line each. His time = the clock from getting it to the end of his turn: nothing is excused (user 2026-12-05:
+    no questions to our agent, no "late, not his fault"). A branch supervisor's close still waiting for OUR
+    satisfaction score is not decided yet while he holds it; once it moved on without a good call it is late."""
     from .forward import HOP_TIME
     now = now or datetime.now(timezone.utc)
     lo, hi = _bounds(start, end)
@@ -537,8 +440,6 @@ def people_kpi(s: Session, start: date, end: date, now: datetime | None = None, 
     people = {p.id: p for p in s.scalars(select(ForwardPerson).where(ForwardPerson.id.in_(pids)))} if pids else {}
     calls = {c.id: c for c in s.scalars(select(Call).where(Call.id.in_({h.call_id for h in hs})))} if hs else {}
     names = dict(s.execute(select(Agent.ext, Agent.name)).all())
-    qs, ans, solved_at = _questions(s, set(calls))
-    waits = _waits(qs, ans, solved_at, now)
     day = HOP_TIME.total_seconds()
 
     solver_end: dict[int, datetime] = {}               # the solving hop's own close, per call
@@ -548,7 +449,7 @@ def people_kpi(s: Session, start: date, end: date, now: datetime | None = None, 
             solver_end[h.call_id] = h.decided_at
         elif done_at(h):
             solver_end[h.call_id] = done_at(h)
-    late = [(h, late_reason(h, now, waits.get(h.call_id), solver_end.get(h.call_id))) for h in hs]
+    late = [(h, late_reason(h, now, solver_end.get(h.call_id))) for h in hs]
     # the supervisors' calls only for the late closes that need a reason (review D4: smaller query)
     need = [h for h, why in late if why and h.level == 2 and h.result != "solved" and closed(h)
             and h.person_id in people and people[h.person_id].ext and h.call_id in calls]
@@ -560,20 +461,17 @@ def people_kpi(s: Session, start: date, end: date, now: datetime | None = None, 
         d = per.setdefault((h.level, h.person_id), {
             "person_id": h.person_id, "level": h.level, "name": p.name if p else None, "branch": bkey(p),
             "received": 0, "solved": 0, "solved_in_24h": 0, "decided": 0, "in_24h_rate": None,
-            "avg_seconds_to_solve": None, "open": 0, "late": 0, "excused": 0, "mistakes": [], "_t": []})
+            "avg_seconds_to_solve": None, "open": 0, "late": 0, "mistakes": [], "_t": []})
         d["received"] += 1
         d["open"] += h.result == "open"
         end_ = hop_end(h, now, solver_end.get(h.call_id))
-        own = held_seconds(h, now, waits.get(h.call_id, []), solver_end.get(h.call_id))
-        clock = (end_ - h.sent_at).total_seconds() if end_ and h.sent_at else None
+        own = held_seconds(h, now, solver_end.get(h.call_id))
         if h.result == "solved":
             d["solved"] += 1
             if own is not None:
                 d["_t"].append(own)
                 d["solved_in_24h"] += own <= day
         if why is None:
-            # over 24 h on the clock, but not on his own time: the wait was on our agent's side
-            d["excused"] += bool(clock is not None and clock > day and h.result != "open")
             d["decided"] += h.result != "open"          # still running within his 24 h: not decided yet
             continue
         if h in need and p is not None and c is not None:
@@ -581,10 +479,8 @@ def people_kpi(s: Session, start: date, end: date, now: datetime | None = None, 
             mine = [x for x in sup_calls if x.agent_ext == p.ext and digits9(x.customer_number)
                     == digits9(c.customer_number) and h.sent_at < x.start_time <= stop]
             pr = proof(mine, {x.id: scores.get(x.id) for x in mine}, True)
-            if pr["reason"] == "waiting_score":         # the delay is OUR scoring, not his
-                d["excused"] += 1
-                d["decided"] += h.result != "open"      # still open: may yet turn into his on-time solve
-                continue
+            if pr["reason"] == "waiting_score" and h.result == "open":
+                continue                                # our score is due: may yet turn into his on-time solve
             if not pr["ok"]:
                 why += f" · أغلقها دون مكالمة جيدة: {PROOF_AR.get(pr['reason'] or '', '–')}"
         d["late"] += 1
@@ -594,7 +490,6 @@ def people_kpi(s: Session, start: date, end: date, now: datetime | None = None, 
                 "call_id": h.call_id, "sent_at": _iso(h.sent_at), "due": _iso(h.sent_at + HOP_TIME),
                 "ended_at": _iso(end_ if h.result != "open" else None), "reason": why,
                 "ticket_number": h.ticket_number, "customer_number": c.customer_number if c else None,
-                "agent_wait_seconds": round(_overlap(waits.get(h.call_id, []), h.sent_at, end_)) if end_ else 0,
                 "agent": (names.get(c.agent_ext or "") or c.agent_ext) if c else None})
     rows = []
     for d in per.values():
@@ -604,42 +499,4 @@ def people_kpi(s: Session, start: date, end: date, now: datetime | None = None, 
         rows.append(d)
     rows.sort(key=lambda d: (d["level"], -d["late"], -d["received"], d["name"] or ""))
 
-    # the agents' side: questions READ in the period on calls of their forwarded problems
-    evs = list(s.scalars(select(ForwardEvent.call_id).join(Call, Call.id == ForwardEvent.call_id).where(
-        ForwardEvent.seen_at >= lo, ForwardEvent.seen_at < hi, ForwardEvent.kind == "followup",
-        Call.content_deleted_at.is_(None)).distinct()))
-    more = set(evs) - set(calls)
-    if more:
-        q2, a2, s2 = _questions(s, more)
-        qs.update(q2)
-        ans.update(a2)
-        solved_at.update(s2)
-    owner = dict(s.execute(select(Call.id, Call.agent_ext).where(Call.id.in_(set(evs)))).all()) if evs else {}
-    ag: dict[str, dict] = {}
-    for cid in sorted(set(evs)):
-        ext = owner.get(cid)
-        if not ext or (agent and ext != agent):
-            continue
-        for q in qs.get(cid, []):
-            if not (lo <= q.seen_at < hi):
-                continue
-            due = after_deadline(q.seen_at, ext)
-            a = next((m for m in ans.get(cid, []) if covered(q, m)), None)
-            solved = solved_at.get(cid)
-            if a is None and solved is not None and solved <= due:
-                continue                                # solved before his deadline: nothing was owed
-            d = ag.setdefault(ext, {"ext": ext, "name": names.get(ext, ""), "questions": 0, "on_time": 0,
-                                    "late": 0, "waiting": 0, "mistakes": []})
-            d["questions"] += 1
-            if a is not None and a.created_at <= due:
-                d["on_time"] += 1
-            elif a is None and now <= due:
-                d["waiting"] += 1
-            else:
-                d["late"] += 1
-                if len(d["mistakes"]) < MISTAKES_MAX:
-                    d["mistakes"].append({"call_id": cid, "asked_at": _iso(q.seen_at), "due": _iso(due),
-                                          "answered_at": _iso(a.created_at) if a else None, "from": q.actor,
-                                          "reason": "ردّ بعد الموعد" if a else "لم يرد حتى انتهى الموعد"})
-    return {"from": start.isoformat(), "to": end.isoformat(), "people": rows,
-            "agents": sorted(ag.values(), key=lambda d: (-d["late"], d["ext"]))}
+    return {"from": start.isoformat(), "to": end.isoformat(), "people": rows}

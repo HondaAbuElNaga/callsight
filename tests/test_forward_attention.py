@@ -9,7 +9,7 @@ from sqlalchemy import select
 from callsight import forward
 from callsight import forward_report as fr
 from callsight.config import RIYADH
-from callsight.db.models import AppUser, CallFollowup, ForwardEvent, ForwardHop, ForwardMessage
+from callsight.db.models import AppUser, CallFollowup, ForwardEvent, ForwardHop
 from test_api import engine  # noqa: F401
 from test_followups import at, mk, s, user  # noqa: F401
 from test_forward_chain import cs  # noqa: F401
@@ -127,7 +127,7 @@ def test_erp_close_failed_then_closed_by_hand(cs):  # noqa: F811
         forward.closed_by_hand(s, c.id, h.id)
 
 
-def test_question_waiting_for_our_agent(cs):  # noqa: F811
+def test_a_note_from_the_holder_needs_nothing(cs):  # noqa: F811
     s, _, p = cs
     c, _ = fwd(s, p["G-STAFF"], "a")
     h = hop(s, c)
@@ -136,10 +136,9 @@ def test_question_waiting_for_our_agent(cs):  # noqa: F811
     s.add(ForwardEvent(call_id=c.id, ext_key="q", kind="followup", type="followup", note="سؤال؟", actor="خالد",
                        at=at(13), seen_at=at(13), hop_id=h.id))
     s.commit()
-    assert page(s, at(14))["attention"]["questions"] == 1
-    s.add(ForwardMessage(call_id=c.id, kind="answer", text="نعم", created_at=at(15), status="sent"))
-    s.commit()
-    assert page(s, at(16))["attention"]["questions"] == 0
+    got = page(s, at(14))
+    assert "questions" not in got["attention"]
+    assert all("questions" not in x["needs"] for x in got["items"])
 
 
 def test_repeat_customer(cs):  # noqa: F811

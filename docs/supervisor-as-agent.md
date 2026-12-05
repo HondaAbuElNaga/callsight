@@ -82,7 +82,7 @@ The form payload sends it as `mine`. Then:
   could save any form, and they still can on **other** agents' calls (a supervisor may fix a form), so his own
   missed callbacks can't disappear.
 - **Answers and notes on a forwarded ticket** were "agent role only". Now they are "the call's own agent", which
-  includes a supervisor on his own call (`forward/messages`, `followups.add_note(as_agent=...)`). On anyone else's
+  includes a supervisor on his own call (`followups.add_note(as_agent=...)`). On anyone else's
   call it is still 403 / not written to the ticket.
 - «اسأل المشرف» stays agent-role only. Marwan never asks himself, and agents still ask him.
 - **Safety (security review):** a staff account must never act as a *real* agent. If a supervisor is given 119's

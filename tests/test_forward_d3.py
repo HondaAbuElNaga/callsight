@@ -1,5 +1,6 @@
-"""Spec 2026-11-16-priority-no-followup, part 4 D3: questions from the person holding the forwarded problem, the
-agent's answer / notes / the call's AI summary written on the ticket, the tracker (req 17). The other system is
+"""Spec 2026-11-16-priority-no-followup, part 4 D3 (questions removed 2026-12-05): notes from the person holding
+the forwarded problem (story only), the agent's notes / the call's AI summary written on the ticket (old pending
+answers too), the tracker (req 17). The other system is
 faked: no real call."""
 from datetime import datetime, timedelta, timezone
 
@@ -9,7 +10,7 @@ from sqlalchemy import select, text
 from callsight import followups as fu
 from callsight import forward
 from callsight.cs_api import CsAuthError, CsError, CsUnavailable
-from callsight.db.models import AdminLog, Agent, CallAnalysis, CallFollowup, ForwardHop, ForwardMessage, ForwardPerson
+from callsight.db.models import Agent, CallAnalysis, CallFollowup, ForwardHop, ForwardMessage, ForwardPerson
 from test_agent_supervisor_api import env, login, switch_on  # noqa: F401
 from test_api import engine  # noqa: F401
 from test_followups import DAY, at, mk, rows, s, start_on, user  # noqa: F401
@@ -59,41 +60,20 @@ def msg(s, c, kind="answer", text_="نعم في الرياض", at_=None, status=
     return m
 
 
-# ---------- questions ----------
+# ---------- the holder's notes (no questions since 2026-12-05) ----------
 
-def test_a_followup_from_the_holder_is_a_question_ours_is_not(fs):
+def test_a_followup_from_the_holder_shows_on_the_story_only(fs):
     s, path = fs
     c, f = sent_form(s, path)
     read(s, f, Fake(ticket(QUESTION, OUR_TEXT)), at(12, 40))
     r, d = one(s, c, at(12, 45))
-    assert [q["text"] for q in d["forward"]["questions"]] == ["هل العميل في الرياض؟"]
-    assert d["forward"]["questions"][0]["from"] == "صالح"
+    assert "questions" not in d["forward"]
+    notes = [i for i in d["forward"]["tracker"] if i["kind"] == "remark"]
+    assert [(i["label"], i["detail"]) for i in notes] == [("ملاحظة من «صالح»", "هل العميل في الرياض؟")]   # ours: none
+    assert r.step(at(12, 45)) not in fu.ACTION_STEPS
 
 
-def test_an_answer_or_seen_closes_the_questions_shown_before_it(fs):
-    s, path = fs
-    c, f = sent_form(s, path)
-    read(s, f, Fake(ticket(QUESTION)), at(12, 40))
-    msg(s, c, at_=at(12, 50))
-    assert one(s, c, at(13))[1]["forward"]["questions"] == []
-    later = {**QUESTION, "note": "وما رقم الطلب؟", "at": "2026-11-10T13:10:00"}
-    read(s, f, Fake(ticket(QUESTION, later)), at(13, 15))     # a new question after the answer
-    assert [q["text"] for q in one(s, c, at(13, 20))[1]["forward"]["questions"]] == ["وما رقم الطلب؟"]
-    msg(s, c, kind="seen", text_=None, at_=at(13, 30), status="done")
-    assert one(s, c, at(13, 40))[1]["forward"]["questions"] == []
-
-
-def test_no_question_once_the_chain_is_solved(fs):
-    s, path = fs
-    c, f = sent_form(s, path)
-    read(s, f, Fake(ticket(QUESTION)), at(12, 40))
-    h = hop(s, f)
-    h.result, h.ended_at = "solved", at(14)
-    s.commit()
-    assert one(s, c, at(15))[1]["forward"]["questions"] == []
-
-
-def test_unsolved_puts_a_question_first(fs):
+def test_unsolved_order_ignores_the_holders_notes(fs):
     s, path = fs
     c, f = sent_form(s, path)
     other = mk(s, "b", at(9), number="0509999999")
@@ -104,7 +84,7 @@ def test_unsolved_puts_a_question_first(fs):
     s.commit()
     read(s, f, Fake(ticket(QUESTION)), at(12, 40))
     got, _ = fu.unsolved(s, ["119"], DAY, at(13), callers=["104", "119", "116"])
-    assert [r.call.uid for r in got] == ["a", "b"]
+    assert [r.call.uid for r in got] == ["b", "a"]
 
 
 # ---------- writing on the ticket ----------
@@ -228,7 +208,7 @@ def test_tracker_shows_each_step_in_order(fs):
         ("step", "done"),          # سُجّلت
         ("step", "done"),          # حُوّلت
         ("step", "done"),          # استلمها: his question is his first action
-        ("question", "done"),
+        ("remark", "done"),
         ("answer", "done"),
         ("call", "done"),
         ("step", "current")]       # حُلّت ✓ (not yet)
@@ -278,7 +258,7 @@ def test_tracker_before_the_ticket_and_after_a_failed_send(fs):
 
 # ---------- API ----------
 
-def test_api_agent_answers_a_question(fwd_env):
+def test_api_no_answer_route_and_no_question_counter(fwd_env):
     client, Session, ids, sends, _ = fwd_env
     switch_on(client)
     now = datetime.now(timezone.utc)
@@ -296,29 +276,14 @@ def test_api_agent_answers_a_question(fwd_env):
                        sent_at=now - timedelta(minutes=20), result="open")
         s.add(h)
         s.commit()
-    url = f"/api/calls/{ids['own']}/forward/messages"
-    login(client, "ali")
-    assert client.post(url, json={"kind": "seen"}).status_code == 409          # nothing asked yet
-    with Session() as s:
-        forward.store_ticket(s, s.get(ForwardHop, h.id), ticket(QUESTION), now)
+        forward.store_ticket(s, h, ticket(QUESTION), now)
         s.commit()
+    login(client, "ali")
     d = client.get("/api/followups").json()
-    assert d["counts"]["questions"] == 1
-    assert [i["call_id"] for i in client.get("/api/followups", params={"state": "questions"}).json()["items"]] \
-        == [ids["own"]]
-    assert client.post(url, json={"kind": "answer", "text": "  "}).status_code == 422
-    assert client.post(url, json={"kind": "answer", "text": "x" * 501}).status_code == 422
-    assert client.post(url, json={"kind": "other", "text": "x"}).status_code == 422
-    r = client.post(url, json={"kind": "answer", "text": "نعم في الرياض"})
-    assert r.status_code == 200, r.text
-    assert r.json()["forward"]["questions"] == [] and sends
-    assert r.json()["forward"]["messages"][0]["status"] == "pending"
-    assert client.get("/api/followups").json()["counts"]["questions"] == 0
-    with Session() as s:
-        log = s.scalars(select(AdminLog).where(AdminLog.action == "forward_answer")).one()
-        assert log.target == f"call:{ids['own']}"
-    login(client, "root")
-    assert client.post(url, json={"kind": "answer", "text": "x"}).status_code == 403     # supervisors watch
+    assert "questions" not in d["counts"]
+    assert client.get("/api/followups", params={"state": "questions"}).status_code == 422
+    r = client.post(f"/api/calls/{ids['own']}/forward/messages", json={"kind": "answer", "text": "نعم"})
+    assert r.status_code in (404, 405)
 
 
 # ---------- review fixes ----------
@@ -328,7 +293,8 @@ def test_ours_by_author_once_known_else_by_our_words(fs):
     c, f = sent_form(s, path)
     spoof = {**QUESTION, "note": "حُلّت عند «مدير أول»؟ متى الحل"}       # the holder starts with our words
     read(s, f, Fake(ticket(spoof)), at(12, 40))
-    assert len(one(s, c, at(13))[1]["forward"]["questions"]) == 1        # the PBX account is known: still his
+    tr = one(s, c, at(13))[1]["forward"]["tracker"]
+    assert len([i for i in tr if i["kind"] == "remark"]) == 1           # the PBX account is known: still his
     from types import SimpleNamespace as NS
     stripped = NS(actor="x", note="حلت عند «مدير أول»", kind="followup", type="followup")    # no diacritics
     assert forward.ours(stripped, set()) is True                         # before the `created` item was read
@@ -365,46 +331,6 @@ def test_a_call_being_erased_is_skipped_this_run(fs, engine):  # noqa: F811
         other.rollback()
     s.refresh(m)
     assert m.status == "pending"
-
-
-def test_api_question_counter_ignores_the_priority_filter(fwd_env):
-    client, Session, ids, sends, _ = fwd_env
-    switch_on(client)
-    now = datetime.now(timezone.utc)
-    with Session() as s:
-        s.execute(text("TRUNCATE forward_message, forward_event, forward_hop RESTART IDENTITY CASCADE"))
-        pid = s.scalar(select(ForwardPerson.id).where(ForwardPerson.ext == "101"))
-        u = s.scalar(text("SELECT id FROM app_user WHERE username = :n"), {"n": "ali"})
-        s.add(CallFollowup(call_id=ids["own"], owner_ext="119", what_happened="x", solved=False, priority="low",
-                           responsible_kind="forward", forward_person_id=pid, forward_status="sent",
-                           forward_ticket_guid="T", forwarded_at=now - timedelta(minutes=20),
-                           expected_at=now + timedelta(hours=2), filled_by=u,
-                           first_filled_at=now - timedelta(minutes=20), updated_by=u,
-                           updated_at=now - timedelta(minutes=20)))
-        h = ForwardHop(call_id=ids["own"], level=2, person_id=pid, ticket_guid="T",
-                       sent_at=now - timedelta(minutes=20), result="open")
-        s.add(h)
-        s.commit()
-        forward.store_ticket(s, h, ticket(QUESTION), now)
-        s.commit()
-    login(client, "ali")
-    d = client.get("/api/followups", params={"priority": "high"}).json()
-    assert d["counts"]["questions"] == 1 and d["unsolved"] == []
-    url = f"/api/calls/{ids['own']}/forward/messages"
-    assert client.post(url, json={"kind": "seen"}).status_code == 200
-
-
-def test_a_question_read_after_the_screen_stays_open(fs):
-    s, path = fs
-    c, f = sent_form(s, path)
-    read(s, f, Fake(ticket(QUESTION)), at(12, 40))
-    first = one(s, c, at(12, 45))[1]["forward"]["questions"][0]["id"]
-    later = {**QUESTION, "note": "وما رقم الطلب؟", "at": "2026-11-10T12:50:00"}
-    read(s, f, Fake(ticket(QUESTION, later)), at(12, 50))           # read, but not on the agent's screen yet
-    m = msg(s, c, at_=at(12, 40))                                     # stamped before the read time
-    m.upto_event_id = first
-    s.commit()
-    assert [q["text"] for q in one(s, c, at(13))[1]["forward"]["questions"]] == ["وما رقم الطلب؟"]
 
 
 def test_one_failing_copy_never_writes_the_others_twice(fs):

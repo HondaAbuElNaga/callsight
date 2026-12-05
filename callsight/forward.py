@@ -913,9 +913,9 @@ def proof(calls: list[Call], scores: dict[int, int | None], has_ext: bool) -> di
     return {"ok": reason is None, "reason": reason, "calls": shown}
 
 
-# ---------- D3: questions on the ticket, what we write on it (answers, notes, the AI summary) ----------
+# ---------- D3: what we write on the ticket (notes, the AI summary; old answers still pending) ----------
 
-# Every text we write starts with one of these, so a re-read never takes our own text for a question.
+# Every text we write starts with one of these, so a re-read never takes our own text for the holder's.
 MSG_PREFIX = {"answer": "رد موظف خدمة العملاء", "note": "تحديث من موظف خدمة العملاء",
               "summary": "ملخص المكالمة (آلي)"}
 OUR_PREFIXES = (*MSG_PREFIX.values(), "لم تُحل خلال 24 ساعة", "حُلّت عند", "نسخة للإدارة", "مشكلة محوّلة من",
@@ -939,29 +939,17 @@ _OUR_NORM = tuple(norm_ar(p) for p in OUR_PREFIXES)
 
 def ours(e, us: set[str]) -> bool:
     """Written by us. When the PBX account's name is known (the author of the `created` item) only the author
-    decides, so the person holding it cannot hide a question by starting with our words (review D4). Before that
+    decides, so the person holding it cannot pass his text off as ours by starting with our words (review D4). Before that
     item was read: our fixed opening words (compared without diacritics)."""
     if us:
         return bool(e.actor and e.actor in us)
     return norm_ar((e.note or "").strip()).startswith(_OUR_NORM)
 
 
-def is_question(e, us: set[str]) -> bool:
-    """A message written on the ticket by the person holding it (not us, not his closing text)."""
+def is_their_note(e, us: set[str]) -> bool:
+    """A message written on the ticket by the person holding it (not us, not his closing text). Shown on the
+    problem's story only: since 2026-12-05 (user) it is no question for our agent and stops no clock."""
     return e.kind == "followup" and e.type != "followup_close" and bool((e.note or "").strip()) and not ours(e, us)
-
-
-def covered(q, m) -> bool:
-    """Answer / seen m covers question q: q was on the agent's screen (id watermark; a row without one: by time)."""
-    return m.upto_event_id >= q.id if m.upto_event_id is not None else m.created_at >= q.seen_at
-
-
-def open_questions(events, messages, us: set[str] | None = None) -> list:
-    """Questions no answer / "seen" covers yet (one answer covers every question the agent had on screen; a
-    question read later stays open, review D4). A failed answer never reached the ticket: it covers nothing."""
-    us = our_actors(events) if us is None else us
-    marks = [m for m in messages if m.kind in ("answer", "seen") and m.status != "failed"]
-    return [e for e in events if is_question(e, us) and not any(covered(e, m) for m in marks)]
 
 
 def message_text(m, author: str | None) -> str:

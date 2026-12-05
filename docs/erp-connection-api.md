@@ -105,7 +105,7 @@ GET /tickets/{guid}?userGuid=<CS_USER_GUID>
 ```
 
 We need back: `{ "ticket": { ..., "closedAt": "..." }, "timeline": [ ... ] }`
-From it we learn: closed or not, who holds it now, questions written on it, the solution text.
+From it we learn: closed or not, who holds it now, notes written on it (shown on the story only), the solution text.
 
 ### 5) Move the ticket to the next person (after 24 h without a solution)
 

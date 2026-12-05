@@ -225,7 +225,7 @@ function Tracker({ items }: { items: TrackerItem[] }) {
     <ol className="tracker">
       {items.map((t, i) => (
         <li key={i} className={`tk-${t.state} tk-${t.kind}`} aria-current={t.state === "current" || t.state === "late" ? "step" : undefined}>
-          <span className="tk-dot" aria-hidden="true">{t.kind === "question" ? "؟" : TK_ICON[t.state]}</span>
+          <span className="tk-dot" aria-hidden="true">{t.kind === "remark" ? "✎" : TK_ICON[t.state]}</span>
           <div>
             <b>{t.label}</b>{t.at && <span className="muted small"> · {formatDateTime(t.at)}</span>}
             {t.status && MSG_STATUS[t.status] && <span className={`small ${t.status === "failed" ? "bad-text" : "muted"}`}>
@@ -236,30 +236,6 @@ function Tracker({ items }: { items: TrackerItem[] }) {
         </li>
       ))}
     </ol>
-  );
-}
-
-/** Part 4 D3 (req 18): the agent answers the person holding the forwarded problem (written on the ticket), or
- *  marks the question seen when no answer is needed. */
-function AnswerBox({ f, busy, onSend }: { f: Forward; busy: boolean;
-  onSend: (kind: "answer" | "seen", text?: string) => Promise<boolean> }) {
-  const [text, setText] = useState("");
-  const qs = f.questions ?? [];
-  if (qs.length === 0) return null;
-  return (
-    <fieldset disabled={busy} className="form answer-box">
-      <legend>سؤال ينتظر ردك</legend>
-      {qs.map((q) => <p key={q.id} className="question"><b>{q.from ?? "المسؤول"}</b>
-        {q.at && <span className="muted small"> · {formatDateTime(q.at)}</span>}<br />{q.text}</p>)}
-      <label>ردّك (يُكتب في التذكرة عند {f.holders?.length ? f.holders.join("، ") : f.name ?? "المسؤول"})
-        <textarea value={text} maxLength={500} rows={3} onChange={(e) => setText(e.target.value)} /></label>
-      <span className="muted small">{text.length}/500</span>
-      <div className="row">
-        <button type="button" className="primary" disabled={!text.trim()}
-          onClick={async () => { if (await onSend("answer", text.trim())) setText(""); }}>إرسال الرد</button>
-        <button type="button" onClick={() => onSend("seen")}>اطّلعت، لا يحتاج رداً</button>
-      </div>
-    </fieldset>
   );
 }
 
@@ -418,16 +394,6 @@ export function FollowupPanel({ callId, me, onExpired }: { callId: number; me: M
     if (r.error) { setError(r.error); return; }
     run(() => api.addNote(callId, { ...(r.body as Omit<NoteIn, "round">), round: view.round + 1 }), "تم حفظ الملاحظة.");
   };
-  const sendAnswer = async (kind: "answer" | "seen", text?: string): Promise<boolean> => {
-    if (busy) return false;
-    setError(""); setSaved(""); setBusy(true);
-    try {
-      const upto = Math.max(0, ...(view.forward?.questions ?? []).map((q) => q.id));   // what is on screen
-      load(await api.forwardMessage(callId, kind === "answer" ? { kind, text, upto } : { kind, upto }));
-      setSaved(kind === "answer" ? "حُفظ الرد، ويُكتب في التذكرة خلال دقائق." : "تم.");
-      return true;
-    } catch (e) { fail(e); return false; } finally { setBusy(false); }
-  };
   const ro = !view.can_edit || busy;
   const noteStep = !staff && NOTE_STEPS.includes(view.step);
   // round 1 without a callback: the form stays editable (deadline rules on the server) next to the update box
@@ -454,9 +420,6 @@ export function FollowupPanel({ callId, me, onExpired }: { callId: number; me: M
       )}
       {view.came_back && <p className="tag">اتصل العميل مرة أخرى خلال 72 ساعة بعد الحل</p>}
       {view.forward && <ForwardLine f={view.forward} />}
-      {view.forward && !staff && <AnswerBox f={view.forward} busy={busy} onSend={sendAnswer} />}
-      {view.forward && staff && (view.forward.questions?.length ?? 0) > 0 &&
-        <p className="bad-text">سؤال من «{view.forward.questions![view.forward.questions!.length - 1].from ?? "المسؤول"}» ينتظر رد موظف المكالمة.</p>}
 
       {noteStep && (
         <fieldset disabled={busy} className="form note-box">

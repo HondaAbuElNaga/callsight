@@ -436,7 +436,7 @@ export function KpiPage({ me, onCalls, onLogout, onExpired }: Props) {
             </section>
           )}
 
-          {staff && <ForwardPeople from={f.from} to={f.to} agent={f.agent} onExpired={onExpired} />}
+          {staff && <ForwardPeople from={f.from} to={f.to} onExpired={onExpired} />}
         </div>
       )}
       {!data && loading && <div className="center muted">جارٍ التحميل…</div>}
@@ -449,11 +449,10 @@ export function KpiPage({ me, onCalls, onLogout, onExpired }: Props) {
 const LEVEL_TITLE: Record<number, string> = { 1: "موظفو الفروع", 2: "مشرفو الفروع", 3: "الإدارة" };
 
 /** Who solves forwarded problems in their 24 h, who lets them run out (each case one line: open it to see the
- *  whole story), and how fast our agents answer the questions asked on the ticket. By the من/إلى above. */
-function ForwardPeople({ from, to, agent, onExpired }: { from: string; to: string; agent: string;
-  onExpired: () => void }) {
+ *  whole story). By the من/إلى above. */
+function ForwardPeople({ from, to, onExpired }: { from: string; to: string; onExpired: () => void }) {
   const [d, setD] = useState<ForwardKpi | null>(null);
-  const [open, setOpen] = useState<string | null>(null);      // "p:<level>:<id>" / "a:<ext>": its mistakes list
+  const [open, setOpen] = useState<string | null>(null);      // "p:<level>:<id>": its mistakes list
   const [story, setStory] = useState<number | null>(null);
   const [reload, setReload] = useState(0);     // a supervisor's close in the story: read the numbers again
   const [error, setError] = useState("");
@@ -464,15 +463,15 @@ function ForwardPeople({ from, to, agent, onExpired }: { from: string; to: strin
     let live = true;
     const t = setTimeout(() => {          // typing a date: one request when it settles
       setError("");
-      api.forwardKpi({ from, to, agent: agent || undefined }).then((x) => { if (live) setD(x); }).catch((e) => {
+      api.forwardKpi({ from, to }).then((x) => { if (live) setD(x); }).catch((e) => {
         if (!live) return;
         if (e instanceof Unauthorized) expired.current(); else setError("تعذر تحميل أرقام التحويلات.");
       });
     }, 400);
     return () => { live = false; clearTimeout(t); };
-  }, [from, to, agent, reload]);
+  }, [from, to, reload]);
   if (error) return <section className="panel"><p className="error">{error}</p></section>;
-  if (!d || (d.people.length === 0 && d.agents.length === 0)) return null;
+  if (!d || d.people.length === 0) return null;
   const toggle = (k: string) => setOpen(open === k ? null : k);
   return (
     <section className="panel wide">
@@ -486,7 +485,6 @@ function ForwardPeople({ from, to, agent, onExpired }: { from: string; to: strin
             <thead><tr><th>الاسم</th><th>الفرع</th><th>استلم</th><th>حلّ</th><th>حلّ خلال 24 ساعة</th>
               <th>نسبة الحل خلال 24 ساعة</th><th>متوسط وقت الحل (من استلامه)</th><th>عنده الآن</th>
               <th>تأخر (أخطاء)</th>
-              <th title="تجاوز 24 ساعة على الساعة، لكن التأخير كان بانتظار رد موظف المكالمة أو تقييم الرضا عندنا">تأخر ليس بسببه</th>
             </tr></thead>
             <tbody>{rows.map((r) => {
               const k = `p:${r.level}:${r.person_id}`;
@@ -497,13 +495,11 @@ function ForwardPeople({ from, to, agent, onExpired }: { from: string; to: strin
                 <td className="num">{took(r.avg_seconds_to_solve)}</td><td className="num">{r.open}</td>
                 <td className="num">{r.late ? <button type="button" className="link bad-text" aria-expanded={open === k}
                   onClick={() => toggle(k)}>{r.late}</button> : 0}</td>
-                <td className="num muted">{r.excused}</td>
               </tr>,
-              open === k && <tr key={`${k}:list`}><td colSpan={10}><Mistakes items={r.mistakes.map((m) => ({
+              open === k && <tr key={`${k}:list`}><td colSpan={9}><Mistakes items={r.mistakes.map((m) => ({
                 call_id: m.call_id, at: m.sent_at, reason: m.reason,
                 extra: [`العميل ${m.customer_number ?? "–"}`, m.due ? `الموعد ${formatDateTime(m.due)}` : "",
                   m.ended_at ? `انتهت ${formatDateTime(m.ended_at)}` : "ما زالت عنده",
-                  m.agent_wait_seconds ? `منها ${took(m.agent_wait_seconds)} بانتظار رد موظف المكالمة (لا تُحسب عليه)` : "",
                   m.ticket_number ? `تذكرة ${m.ticket_number}` : "", `موظف المكالمة: ${m.agent ?? "–"}`]
                   .filter(Boolean).join(" · ") }))}
                 total={r.late} onOpen={setStory} /></td></tr>];
@@ -511,36 +507,13 @@ function ForwardPeople({ from, to, agent, onExpired }: { from: string; to: strin
           </table></div>
         </div>;
       })}
-      {d.agents.length > 0 && <>
-        <h3>ردود موظفي المكالمات على أسئلة التذكرة</h3>
-        <div className="table-wrap"><table className="num-table">
-          <thead><tr><th>موظف المكالمة</th><th>أسئلة</th><th>رد في وقته</th><th>تأخر (أخطاء)</th><th>أسئلة تنتظر الرد</th></tr></thead>
-          <tbody>{d.agents.map((a) => {
-            const k = `a:${a.ext}`;
-            return [<tr key={k}>
-              <td>{a.ext} <span className="muted">{a.name}</span></td><td className="num">{a.questions}</td>
-              <td className="num">{a.on_time}</td>
-              <td className="num">{a.late ? <button type="button" className="link bad-text" aria-expanded={open === k}
-                onClick={() => toggle(k)}>{a.late}</button> : 0}</td>
-              <td className="num">{a.waiting}</td>
-            </tr>,
-            open === k && <tr key={`${k}:list`}><td colSpan={5}><Mistakes items={a.mistakes.map((m) => ({
-              call_id: m.call_id, at: m.asked_at, reason: m.reason,
-              extra: `سؤال من «${m.from ?? "–"}» · الموعد ${m.due ? formatDateTime(m.due) : "–"}${m.answered_at ? ` · ردّ ${formatDateTime(m.answered_at)}` : ""}` }))}
-              total={a.late} onOpen={setStory} /></td></tr>];
-          })}</tbody>
-        </table></div>
-      </>}
       {story !== null && <Story id={story} onClose={() => setStory(null)} onExpired={onExpired}
         onChanged={() => setReload((n) => n + 1)} />}
       <p className="muted small">
-        بحسب يوم استلام كل شخص للمشكلة. كل شخص له 24 ساعة من وقته هو: الوقت الذي ينتظر فيه سؤالُه رد موظف المكالمة
-        لا يُحسب عليه. «تأخر» = تجاوز وقته 24 ساعة دون أن يحلّها (انتقلت لمن بعده، أو ما زالت عنده، أو حلّها بعدها).
-        مشرف الفرع الذي أغلقها دون مكالمة جيدة للعميل يُذكر السبب؛ وإن كان ينتظر تقييم الرضا عندنا فلا يُحسب عليه.
-        النسبة من المشاكل التي انتهت مهلتها فقط. اضغط عدد الأخطاء لرؤية الحالات، ثم الحالة لرؤية قصتها كاملة.
-        ردود موظفي المكالمات: في وقتها = بنفس قاعدة النموذج حسب وقت قراءة السؤال (119 حتى 22:30، 104 حتى 16:00، غيرهم 21:30)؛ «اطّلعت، لا يحتاج
-        رداً» يُحتسب رداً؛ إن حُلّت المشكلة قبل الموعد فلا يُحتسب السؤال. فلتر «الموظف» أعلاه يغيّر جدول موظفي المكالمات
-        فقط. للعرض فقط.
+        بحسب يوم استلام كل شخص للمشكلة. كل شخص له 24 ساعة على الساعة من لحظة وصولها إليه. «تأخر» = تجاوز 24 ساعة
+        دون أن يحلّها (انتقلت لمن بعده، أو ما زالت عنده، أو حلّها بعدها). مشرف الفرع الذي أغلقها دون مكالمة جيدة للعميل
+        يُذكر السبب. النسبة من المشاكل التي انتهت مهلتها فقط. اضغط عدد الأخطاء لرؤية الحالات، ثم الحالة لرؤية قصتها
+        كاملة. للعرض فقط.
       </p>
     </section>
   );

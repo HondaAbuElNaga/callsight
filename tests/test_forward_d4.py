@@ -1,11 +1,12 @@
 """Spec 2026-11-16-priority-no-followup, part 4 D4 (req 20 with the forward chain): each person's late hops (the 24 h
-ran out without a solve), one line per case with the reason, and the agents' answers to the ticket's questions."""
+ran out without a solve), one line per case with the reason. On the clock: no time off, no "late, not his fault"
+(user 2026-12-05)."""
 from datetime import timedelta
 
 from sqlalchemy import select
 
 from callsight import forward_report as fr
-from callsight.db.models import CallFollowup, ForwardEvent, ForwardHop, ForwardMessage, ForwardPerson
+from callsight.db.models import CallFollowup, ForwardEvent, ForwardHop, ForwardPerson
 from test_agent_supervisor_api import env, login, switch_on  # noqa: F401
 from test_api import engine  # noqa: F401
 from test_followups import DAY, at, mk, s, start_on, user  # noqa: F401
@@ -15,8 +16,8 @@ from test_forward_d2 import fs, hop, sent_form, sup_call  # noqa: F401
 NEXT = DAY + timedelta(days=1)
 
 
-def kpi(s, now, agent=None):
-    return fr.people_kpi(s, DAY, NEXT, now=now, agent=agent)
+def kpi(s, now):
+    return fr.people_kpi(s, DAY, NEXT, now=now)
 
 
 def person(d, level):
@@ -82,32 +83,6 @@ def _question(s, c, h, seen):
     s.commit()
 
 
-def test_agent_answer_on_time_late_and_waiting(fs):
-    s, path = fs
-    c, f = sent_form(s, path)
-    h = hop(s, f)
-    _question(s, c, h, at(12))
-    a = kpi(s, at(13))["agents"][0]
-    assert (a["ext"], a["questions"], a["on_time"], a["late"], a["waiting"]) == ("119", 1, 0, 0, 1)
-    late = kpi(s, at(0, day=NEXT))["agents"][0]                              # 23:00 passed with no answer
-    assert late["late"] == 1 and late["mistakes"][0]["reason"] == "لم يرد حتى انتهى الموعد"
-    s.add(ForwardMessage(call_id=c.id, kind="answer", text="نعم", created_at=at(22), status="sent"))
-    s.commit()
-    assert kpi(s, at(0, day=NEXT))["agents"][0]["on_time"] == 1
-    assert kpi(s, at(0, day=NEXT), agent="104")["agents"] == []             # the agent filter
-
-
-def test_a_late_question_gets_two_hours(fs):
-    s, path = fs
-    c, f = sent_form(s, path)
-    h = hop(s, f)
-    _question(s, c, h, at(22))                                              # read at 22:00 -> due 00:00
-    s.add(ForwardMessage(call_id=c.id, kind="seen", created_at=at(23, 30), status="done"))
-    s.commit()
-    a = kpi(s, at(3, day=NEXT))["agents"][0]
-    assert (a["on_time"], a["late"]) == (1, 0)
-
-
 def test_api_staff_only_and_range(fwd_env):
     client, Session, ids, *_ = fwd_env
     switch_on(client)
@@ -116,43 +91,20 @@ def test_api_staff_only_and_range(fwd_env):
     login(client, "root")
     assert client.get("/api/kpi/forwards", params={"from": "2026-01-01", "to": "2027-06-01"}).status_code == 422
     r = client.get("/api/kpi/forwards", params={"from": "2026-11-01", "to": "2026-11-02"})
-    assert r.status_code == 200 and r.json()["people"] == [] and r.json()["agents"] == []
-    assert client.get("/api/kpi/forwards", params={"agent": "x1"}).status_code == 422
+    assert r.status_code == 200 and r.json() == {"from": "2026-11-01", "to": "2026-11-02", "people": []}
 
 
-# ---------- review D4: fair time split, solved questions, rate, our score delay ----------
+# ---------- his time is the clock: a note to our agent stops nothing; our score delay ----------
 
-def test_time_waiting_for_our_agent_is_not_on_his_clock(fs):
+def test_a_note_to_our_agent_does_not_stop_his_clock(fs):
     s, path = fs
     c, f = sent_form(s, path)
     h = hop(s, f)
-    _question(s, c, h, at(12))                                              # waits 5 h for our agent
-    s.add(ForwardMessage(call_id=c.id, kind="answer", text="نعم", created_at=at(17), status="sent"))
-    h.result, h.ended_at = "passed_on", at(12, day=NEXT)                   # 25 h on the clock, 20 h his own
+    _question(s, c, h, at(12))                                              # his note: no time off
+    h.result, h.ended_at = "passed_on", at(12, day=NEXT)                   # 25 h on the clock
     s.commit()
     r = person(kpi(s, at(13, day=NEXT)), 2)
-    assert (r["late"], r["excused"], r["decided"]) == (0, 1, 1)
-
-
-def test_a_failed_answer_does_not_stop_the_wait(fs):
-    s, path = fs
-    c, f = sent_form(s, path)
-    h = hop(s, f)
-    _question(s, c, h, at(12))
-    s.add(ForwardMessage(call_id=c.id, kind="answer", text="نعم", created_at=at(13), status="failed"))
-    s.commit()
-    a = kpi(s, at(0, day=NEXT))["agents"][0]
-    assert (a["on_time"], a["late"]) == (0, 1)
-
-
-def test_a_question_solved_before_its_deadline_is_not_counted(fs):
-    s, path = fs
-    c, f = sent_form(s, path)
-    h = hop(s, f)
-    _question(s, c, h, at(12))
-    h.result, h.closed_at, h.ended_at = "solved", at(12, 30), at(12, 35)
-    s.commit()
-    assert kpi(s, at(0, day=NEXT))["agents"] == []
+    assert (r["late"], r["decided"]) == (1, 1) and "excused" not in r
 
 
 def test_rate_counts_only_decided_hops(fs):
@@ -162,15 +114,19 @@ def test_rate_counts_only_decided_hops(fs):
     assert (r["received"], r["decided"], r["in_24h_rate"]) == (1, 0, None)
 
 
-def test_waiting_for_our_score_is_not_his_mistake(fs):
+def test_waiting_for_our_score_is_late_once_it_moved_on(fs):
     s, path = fs
     c, f = sent_form(s, path)
     sup_call(s, "sup-1", at(13), talk=90, number=c.customer_number)         # good call, no score yet
     h = hop(s, f)
-    h.closed_at, h.result, h.ended_at = at(14), "passed_on", at(11, day=NEXT + timedelta(days=1))
+    h.closed_at = at(14)
+    s.commit()
+    r = person(kpi(s, at(13, day=NEXT)), 2)                                  # still his, our score is due
+    assert (r["late"], r["decided"]) == (0, 0)
+    h.result, h.ended_at = "passed_on", at(11, day=NEXT + timedelta(days=1))
     s.commit()
     r = person(kpi(s, at(12, day=NEXT + timedelta(days=1))), 2)
-    assert (r["late"], r["excused"]) == (0, 1)
+    assert r["late"] == 1 and "بانتظار تقييم الرضا" in r["mistakes"][0]["reason"]
 
 
 def test_mistake_line_shows_customer_due_and_end(fs):
@@ -180,5 +136,5 @@ def test_mistake_line_shows_customer_due_and_end(fs):
     h.result, h.ended_at = "passed_on", at(11, 5, day=NEXT)
     s.commit()
     m = person(kpi(s, at(12, day=NEXT)), 2)["mistakes"][0]
-    assert m["customer_number"] == c.customer_number and m["agent_wait_seconds"] == 0
+    assert m["customer_number"] == c.customer_number and "agent_wait_seconds" not in m
     assert m["due"] and m["ended_at"]

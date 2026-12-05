@@ -29,7 +29,6 @@ AGENT_ALLOWED = {
     # agent-supervisor spec: own follow-up forms, calls shared with them, the summary of own/shared calls
     ("GET", "/api/calls/{call_id}/followup"), ("PUT", "/api/calls/{call_id}/followup"), ("GET", "/api/followups"),
     ("POST", "/api/calls/{call_id}/followup/notes"), ("PUT", "/api/calls/{call_id}/my-note"),
-    ("POST", "/api/calls/{call_id}/forward/messages"),    # D3: the call's agent answers the ticket's question
     ("GET", "/api/calls/{call_id}/student"),    # training look-up: the call's agent (own form only)
     ("POST", "/api/calls/{call_id}/student"),   # the same look-up by the ID / phone the agent typed
     ("GET", "/api/calls/{call_id}/shares"),

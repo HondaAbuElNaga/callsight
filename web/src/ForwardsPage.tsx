@@ -24,8 +24,6 @@ const NEED: [ForwardNeed, string, string | undefined, string][] = [
   ["erp_close", "تعذّر إغلاق التذكرة هناك", "bad",
     "تأكد أنها لم تُفتح من جديد، ثم أغلقها يدويًا في نظام خدمة العملاء واضغط «أغلقتها يدويًا هناك» في القصة"],
   ["high", "مفتوحة وأولويتها عالية", undefined, "تابعها أولًا"],
-  ["questions", "أسئلة تنتظر رد موظف المكالمة", "warn",
-    "اطلب من موظف المكالمة أن يرد من «المتابعات» ← «أسئلة تنتظر ردك»"],
 ];
 
 /** "باقي 3 س 20 د" / "متأخرة 2 س 5 د": the holders' time left on their 24 h. */
@@ -275,8 +273,7 @@ function Line({ i, onOpen }: { i: ForwardLineItem; onOpen: () => void }) {
         {i.send_error && <div className="small bad-text">{i.send_error}</div>}
         {i.needs.includes("erp_close") && <div className="small bad-text">تعذّر إغلاق التذكرة هناك</div>}
         {i.hop_error && <div className="small bad-text">{i.hop_error}</div>}
-        {i.waiting_check && <div className="small muted">أغلقها، ننتظر فحص مكالمته للعميل (من جهتنا)</div>}
-        {i.needs.includes("questions") && <div className="small">سؤال ينتظر رد موظف المكالمة</div>}</td>
+        {i.waiting_check && <div className="small muted">أغلقها، ننتظر فحص مكالمته للعميل (من جهتنا)</div>}</td>
       <td className="chain-cell">{chain.length === 0 ? (left ? <span className={`state ${left[1]}`}>{left[0]}</span> : "–")
         : [<div key="top" className="chain-step" />, ...chain.map((c) => {
           const l = c.now ? timeLeft(c.due) : null;

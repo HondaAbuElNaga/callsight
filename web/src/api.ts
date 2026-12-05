@@ -274,32 +274,26 @@ export interface Forward {
   proof?: ForwardProof | null;
   // the forward chain: employee (1) -> his branch supervisor (2) -> one manager (3), 24 h each
   hops?: ForwardHopView[]; level?: 1 | 2 | 3 | null; holders?: string[]; due_at?: string | null;
-  // D3: questions from the person holding it (wait for the agent), what we wrote on the ticket, the tracker
-  questions?: { id: number; from: string | null; text: string | null; at: string | null }[];
+  // D3: what we wrote on the ticket, the tracker
   messages?: ForwardMessageView[];
   tracker?: TrackerItem[];
 }
 export interface ForwardKpiPerson {
   person_id: number; level: 1 | 2 | 3; name: string | null; branch: string | null; received: number; solved: number;
   solved_in_24h: number; decided: number; in_24h_rate: number | null; avg_seconds_to_solve: number | null;
-  open: number; late: number; excused: number;
+  open: number; late: number;
   mistakes: { call_id: number; sent_at: string | null; due: string | null; ended_at: string | null; reason: string;
-    ticket_number: number | null; customer_number: string | null; agent_wait_seconds: number;
+    ticket_number: number | null; customer_number: string | null;
     agent: string | null }[];
 }
-export interface ForwardKpiAgent {
-  ext: string; name: string; questions: number; on_time: number; late: number; waiting: number;
-  mistakes: { call_id: number; asked_at: string | null; due: string | null; answered_at: string | null;
-    from: string | null; reason: string }[];
-}
-export interface ForwardKpi { from: string; to: string; people: ForwardKpiPerson[]; agents: ForwardKpiAgent[] }
+export interface ForwardKpi { from: string; to: string; people: ForwardKpiPerson[] }
 export interface ForwardMessageView {
   id: number; kind: "answer" | "note" | "summary" | "seen"; text: string | null;
   status: "pending" | "waiting" | "sent" | "failed" | "done"; error: string | null; at: string | null;
   sent_at: string | null;
 }
 export interface TrackerItem {
-  kind: "step" | "call" | "question" | "answer" | "note" | "summary" | "seen"; label: string; at: string | null;
+  kind: "step" | "call" | "remark" | "answer" | "note" | "summary" | "seen"; label: string; at: string | null;
   state: "done" | "current" | "late" | "bad" | "future"; detail: string | null;
   status?: ForwardMessageView["status"]; error?: string | null; solution?: string | null;
 }
@@ -335,7 +329,7 @@ export interface NoteIn {
   responsible_user_id?: number | null; expected_at?: string; callback_at?: string;
 }
 export interface FollowupCounts { forms: number; notes: number; callbacks_today: number; missed: number;
-  no_followup: number; forward_solved_today?: number; questions?: number }   // calls marked "لا تحتاج متابعة" in من/إلى
+  no_followup: number; forward_solved_today?: number }   // calls marked "لا تحتاج متابعة" in من/إلى
 export interface Person { id: number; username: string; role: string; ext: string | null }
 export type FollowupView =
   | { needed: false; enabled: boolean }
@@ -524,12 +518,11 @@ export const api = {
   // our worker could not close the ticket there; staff closed it by hand and say so (leaves "needs action now")
   forwardClosedByHand: (id: number, hopId: number) =>
     send<ForwardStory>("POST", `/api/forwards/${id}/closed-by-hand`, { hop_id: hopId }),
-  // D4 (req 20): the people problems were forwarded to + the agents' answers to their questions (staff only)
-  forwardKpi: (p: { from: string; to: string; agent?: string }) => {
+  // D4 (req 20): the people problems were forwarded to (staff only)
+  forwardKpi: (p: { from: string; to: string }) => {
     const q = new URLSearchParams();
     if (p.from) q.set("from", p.from);
     if (p.to) q.set("to", p.to);
-    if (p.agent) q.set("agent", p.agent);
     return get<ForwardKpi>(`/api/kpi/forwards?${q.toString()}`);
   },
   followup: (id: number) => get<FollowupView>(`/api/calls/${id}/followup`),
@@ -539,9 +532,6 @@ export const api = {
   saveFollowup: (id: number, body: FollowupIn) => send<FollowupView>("PUT", `/api/calls/${id}/followup`, body),
   myNote: (id: number, text: string) => send<{ call_id: number; text: string | null }>("PUT", `/api/calls/${id}/my-note`, { text }),
   addNote: (id: number, body: NoteIn) => send<FollowupView>("POST", `/api/calls/${id}/followup/notes`, body),
-  // D3: answer the question on the forwarded ticket, or mark it seen (no answer needed)
-  forwardMessage: (id: number, body: { kind: "answer" | "seen"; text?: string; upto?: number }) =>
-    send<FollowupView>("POST", `/api/calls/${id}/forward/messages`, body),
   followups: (p: { from?: string; to?: string; agent?: string; state?: string; priority?: string }) => {
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(p)) if (v) q.set(k, v);
@@ -604,8 +594,8 @@ export const api = {
 // ---------- the forwards page (staff): archive, story, numbers ----------
 export type ForwardState = "open" | "solved" | "unsolved" | "send_failed" | "sending";
 // "needs action now": late / due within 4 h / send failed or stuck (or the chain stopped) / ticket close failed
-// there / open + high / a question waiting for our agent
-export type ForwardNeed = "late" | "soon" | "send" | "erp_close" | "high" | "questions";
+// there / open + high
+export type ForwardNeed = "late" | "soon" | "send" | "erp_close" | "high";
 export interface ForwardLineItem {
   call_id: number; customer_number: string | null; agent_ext: string | null; agent_name: string;
   priority: string | null; ticket_number: number | null; forwarded_at: string | null; state: ForwardState;

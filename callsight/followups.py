@@ -146,7 +146,7 @@ def work_day_start(day: date) -> datetime:
 
 
 def after_deadline(end_time: datetime, ext: str | None = None) -> datetime:
-    """Form after a call / note after a callback / reply to a forward question: by the end of the work day (21:30
+    """Form after a call / note after a callback: by the end of the work day (21:30
     Riyadh; 21:30 the next day after 21:30). Before DEADLINE_2130_FROM: by 23:00 that day, or 2 h after when later.
     ext = the employee who owes it: with a shift (spec 2026-11-30-shifts) -> his form_due on his work day."""
     if ext is not None and shifts.shift_for(ext, end_time):
@@ -290,13 +290,6 @@ class Row:
 
     def chain_open(self) -> bool:
         return bool(self.hops) and not any(h.result == "solved" for h in self.hops) and bool(self.current_hops())
-
-    def questions(self) -> list[ForwardEvent]:
-        """D3 (req 18): questions from the person holding it that wait for the agent's answer."""
-        if not self.chain_open():
-            return []
-        from .forward import open_questions
-        return open_questions(self.events, self.messages)
 
     def forward_proof(self) -> dict | None:
         """D2: the proof of solving: the branch supervisor's last call (when we know his ext)."""
@@ -545,13 +538,11 @@ def _iso(t: datetime | None) -> str | None:
 
 
 def _talk_dict(row: "Row | None", now: datetime, names: dict[str, str] | None = None) -> dict:
-    """D3: the questions waiting for the agent, what we wrote on the ticket, and the tracker (req 17). The AI
-    summary's text is never repeated here (it is read, audited, on the call's summary panel)."""
+    """D3: what we wrote on the ticket, and the tracker (req 17). The AI summary's text is never repeated here (it
+    is read, audited, on the call's summary panel)."""
     if row is None:
-        return {"questions": [], "messages": [], "tracker": []}
-    return {"questions": [{"id": e.id, "from": e.actor, "text": e.note, "at": _iso(e.at or e.seen_at)}
-                          for e in row.questions()],
-            "messages": [{"id": m.id, "kind": m.kind, "text": None if m.kind == "summary" else m.text,
+        return {"messages": [], "tracker": []}
+    return {"messages": [{"id": m.id, "kind": m.kind, "text": None if m.kind == "summary" else m.text,
                           "status": m.status, "error": m.error, "at": _iso(m.created_at),
                           "sent_at": _iso(m.sent_at)} for m in row.messages],
             "tracker": tracker(row, now, names)}
@@ -564,7 +555,7 @@ def tracker(row: "Row", now: datetime, names: dict[str, str] | None = None) -> l
     f = row.form
     if f is None or f.responsible_kind != "forward" or f.forward_status is None:
         return []
-    from .forward import closed, hop_calls, is_question, our_actors, ours, proof
+    from .forward import closed, hop_calls, is_their_note, our_actors, ours, proof
     items: list[dict] = []
 
     def add(kind: str, label: str, at_: datetime | None, state: str, detail: str | None = None, **kw) -> dict:
@@ -646,8 +637,8 @@ def tracker(row: "Row", now: datetime, names: dict[str, str] | None = None) -> l
             add("step", f"حُلّت عند {holder} (غير مؤكد)", h.closed_at, "bad",
                 f"غير مؤكد: {reason}" if reason else None, solution=h.solution)
     for e in row.events:
-        if is_question(e, us):
-            add("question", f"سؤال من «{e.actor or '–'}»", e.at or e.seen_at, "done", e.note)
+        if is_their_note(e, us):
+            add("remark", f"ملاحظة من «{e.actor or '–'}»", e.at or e.seen_at, "done", e.note)
     for m in row.messages:
         add(m.kind, MSG_LABEL.get(m.kind, m.kind), m.created_at,
             "bad" if m.status == "failed" else "done", m.text if m.kind in ("answer", "note") else None,
@@ -877,7 +868,7 @@ def unsolved(s: Session, exts, start: date, now: datetime, *, callers, priority:
     got = [r for r in rows(s, exts, start, day_bounds(start)[0], now + timedelta(days=1), ids[:2 * limit],
                            callers=callers) if r.step(now) in OPEN_STEPS]
     got.sort(key=lambda r: (PRIORITY_ORDER.get(r.form.priority or "", 3),
-                            -1 if r.questions() else UNSOLVED_URGENCY.get(r.step(now), 9),   # D3: a question first
+                            UNSOLVED_URGENCY.get(r.step(now), 9),
                             r.call.start_time, r.call.id))
     return got[:limit], len(got) > limit or len(ids) > 2 * limit
 

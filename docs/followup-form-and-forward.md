@@ -254,8 +254,11 @@ Employee (24 h) ──not solved──► Branch supervisor (24 h) ──not sol
 - At management, ONE manager gets the same ticket (2026-11-28): a women's branch -> the `side: women` manager in the yaml; any other branch -> the other managers in turn. (Older problems: each other manager got a **copy ticket**, a new `POST /tickets`.)
 - When the branch supervisor closes it, we check there is a **real call to the customer**: answered,
   more than 60 seconds, satisfaction more than 7 → «مؤكد ✓», otherwise «غير مؤكد».
-- If the person asks a question on the ticket, the agent sees «سؤال ينتظر ردك» and can answer;
-  the answer is written on the ticket.
+- No questions back to our agent (user decision 2026-12-05): what the person holding it writes on the ticket shows
+  only on the problem's story («ملاحظة من …»). It is not a question, the agent answers nothing, and it stops no clock:
+  each person has 24 clock hours, and the KPI has no «تأخر ليس بسببه». A branch supervisor's good close that waits
+  for our satisfaction score is not decided while he holds it; once it moved on, it counts late. The agent's own
+  update note («تحديث المتابعة») and the call summary are still written on the ticket.
 
 ### Supervisor close (user decision 2026-11-22, migration 0029)
 
