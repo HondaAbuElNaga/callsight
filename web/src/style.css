@@ -409,6 +409,8 @@ span.chip.rule-word { border: 1px solid var(--line); }
 .ring-ok .ring-value { stroke: var(--ok); }
 .ring-warn .ring-value { stroke: var(--warn); }
 .ring-bad .ring-value { stroke: var(--bad); }
+.ring-info .ring-value { stroke: var(--accent); }
+.score-parts-2 { grid-template-columns: repeat(2, 1fr); }
 .ring-num { font-size: 15px; font-weight: 700; fill: var(--ink); }
 .ring-num.big { font-size: 26px; }
 .ring-none .ring-num { fill: var(--muted); }

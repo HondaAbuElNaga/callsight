@@ -71,13 +71,26 @@ const AGENT_TILES: TileDef[] = [
   { key: "repeats", label: "متكررة منسوبة للموظف", kind: "count", goodUp: false },
 ];
 
-/** Circle percentage (spec 2026-11-23-agent-kpi): green >= 90, orange >= 70, red below; grey ring = no data. */
-function Ring({ value, size, label }: { value: number | null; size: number; label: string }) {
+// Arabic counted noun: 3-10 (by the last two digits: 103-110 too) take the plural
+function tickets(n: number): string {
+  const k = n % 100;
+  return k >= 3 && k <= 10 ? "تذاكر" : "تذكرة";
+}
+
+// share of `whole` as a % (null when nothing to count): the show-only ticket circles, not rounded to 10
+function share(part: number | undefined, whole: number): number | null {
+  return whole > 0 ? (100 * (part ?? 0)) / whole : null;
+}
+
+/** Circle percentage (spec 2026-11-23-agent-kpi): green >= 90, orange >= 70, red below; grey ring = no data;
+ *  neutral = accent colour (show-only circles). */
+function Ring({ value, size, label, neutral = false }:
+  { value: number | null; size: number; label: string; neutral?: boolean }) {
   const stroke = size > 100 ? 12 : 8;
   const r = (size - stroke) / 2;
   const c = 2 * Math.PI * r;
   const v = value === null ? 0 : Math.max(0, Math.min(100, value));
-  const tone = value === null ? "none" : v >= 90 ? "ok" : v >= 70 ? "warn" : "bad";
+  const tone = value === null ? "none" : neutral ? "info" : v >= 90 ? "ok" : v >= 70 ? "warn" : "bad";
   return (
     <figure className={`ring ring-${tone}`} style={{ width: size }} aria-label={`${label}: ${score(value)}`}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
@@ -255,27 +268,22 @@ export function KpiPage({ me, onCalls, onLogout, onExpired }: Props) {
                   <div className="score-card" key={ext}>
                     <div className="score-name">{ext} {data.agents.find((a) => a.ext === ext)?.name ?? ""}</div>
                     <Ring value={v.kpi} size={132} label="KPI النهائي" />
-                    <div className="score-parts">
+                    <div className="score-parts score-parts-2">
                       <div><Ring value={v.answer_score} size={74} label="الرد" />
                         <span className="small muted">ردّ {v.answered} · فائتة {v.missed} · عاود {v.recalled}</span></div>
-                      <div><Ring value={v.forms_score} size={74} label="النماذج" />
-                        <span className="small muted">في وقتها {v.forms_on_time} من {v.forms_due}</span></div>
                       <div><Ring value={v.aht_score} size={74} label="AHT" />
                         <span className="small muted">متوسط {secs(v.aht)}</span></div>
                     </div>
+                    {v.tickets != null && (   /* periods saved before the ticket circles have no counts */
+                    <div className="score-parts score-parts-2">
+                      <div><Ring value={share(v.solved, v.tickets)} size={74} label="حلّها بنفسه" neutral />
+                        <span className="small muted">{v.solved} من {v.tickets} {tickets(v.tickets)}</span></div>
+                      <div><Ring value={share(v.forwarded, v.tickets)} size={74} label="حُوّلت" neutral />
+                        <span className="small muted">{v.forwarded} من {v.tickets} {tickets(v.tickets)}</span></div>
+                    </div>)}
                   </div>
                 ))}
               </div>
-              <p className="muted small">
-                يوم العمل حسب وردية الموظف (من 30/11): 119 من 13:00 وينتهي 21:30، و104 من 08:00 وينتهي 15:30؛ المكالمة بعد نهاية
-                يومه تُحتسب في يوم العمل التالي، والجمعة إجازة. الفائتة تُحتسب داخل الوردية فقط (119 حتى 22:15، 104 حتى 15:45)،
-                لا قبلها ولا بعدها ولا يوم الجمعة. قبل 30/11: يوم العمل ينتهي 21:30 للجميع.
-                درجة الرد = (ردّ + فائتة عاود أحد الفريق الاتصال بها في نفس يوم العمل) ÷ (ردّ + فائتة)، مقرّبة لأعلى لأقرب 10
-                (مثال: 85% ← 90). «فائتة» = رنّت عنده ولم يرد عليها أحد؛ إن ردّ عليها زميل فلا تُحتسب عليه، والمكالمة بلا رقم لا تُحتسب.
-                درجة النماذج = النماذج المعبّأة في وقتها ÷ المطلوبة، مقرّبة لأعلى لأقرب 10؛ النموذج المتأخر لا يُحتسب.
-                درجة AHT: حتى 7 دقائق = 100، و7–10 = 90، و10–13 = 80، وهكذا (−10 لكل 3 دقائق).
-                KPI النهائي = متوسط الدرجات الموجودة («–» = لا توجد بيانات لهذا الجزء). لموظفي خدمة العملاء فقط.
-              </p>
             </section>
           )}
 

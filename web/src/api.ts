@@ -153,6 +153,9 @@ export interface KpiReport {
 export interface AgentScore {
   answered: number; missed: number; recalled: number; answer_score: number | null;
   forms_due: number; forms_on_time: number; forms_score: number | null;
+  // show-only: his tickets (filled forms, not "no follow-up"), closed by him with a solution, sent to a forward person
+  // missing in numbers saved (snapshots) before the circles existed
+  tickets?: number; solved?: number; forwarded?: number;
   aht: number | null; aht_score: number | null; kpi: number | null;
 }
 export interface AgentScoreKpi { from: string; to: string; agents: Record<string, AgentScore> }
