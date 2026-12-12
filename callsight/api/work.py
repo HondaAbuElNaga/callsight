@@ -26,7 +26,7 @@ LIST_LIMIT = 500
 STATES = ("", "action", "forms", "notes", "callbacks_today", "missed", "open", "solved", "todo", "callbacks",
           "open_callbacks", "came_back", "no_followup", "forward_solved_today")
 ACTION_LOOKBACK_DAYS = 62      # unfinished work before من is counted apart ("older_action"), never forgotten
-WORK_DAY_SLACK = timedelta(days=3)   # spec 2026-11-30-shifts: a call shows up to 3 days later (Thu night -> Sat)
+WORK_DAY_SLACK = timedelta(days=3)   # spec 2026-11-30-shifts: a call shows up to 3 days later (104: Thu -> Sun)
 # most urgent first in "needs action"
 URGENCY = {"forward_failed": 0, "callback_missed": 0, "solution_overdue": 1, "note_needed": 2, "overdue": 3, "waiting_callback": 4,
            "waiting_solution": 5, "required": 6}

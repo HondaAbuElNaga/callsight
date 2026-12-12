@@ -24,6 +24,7 @@ class Shift:
     day_end: time
     missed_until: time
     form_due: time
+    days_off: frozenset[int] = frozenset()   # his own weekly days off, on top of the team holidays (2026-12-12)
 
 
 @dataclass(frozen=True)
@@ -41,17 +42,22 @@ def _t(v) -> time:
     return time(int(h), int(m))
 
 
+def _weekdays(names) -> frozenset[int]:
+    days = [str(d).strip().lower() for d in names or []]
+    if bad := [d for d in days if d not in WEEKDAYS]:
+        raise ValueError(f"shifts.yaml: unknown holiday {bad} (use monday .. sunday)")
+    return frozenset(WEEKDAYS.index(d) for d in days)
+
+
 def parse(data: dict) -> Rules:
     since = data.get("from")
     if isinstance(since, str):
         since = date.fromisoformat(since)
-    days = [str(d).strip().lower() for d in data.get("holidays") or []]
-    if bad := [d for d in days if d not in WEEKDAYS]:
-        raise ValueError(f"shifts.yaml: unknown holiday {bad} (use monday .. sunday)")
-    hol = frozenset(WEEKDAYS.index(d) for d in days)
+    hol = _weekdays(data.get("holidays"))
     shifts = {}
     for ext, v in (data.get("shifts") or {}).items():
-        sh = Shift(_t(v["start"]), _t(v["day_end"]), _t(v["missed_until"]), _t(v["form_due"]))
+        sh = Shift(_t(v["start"]), _t(v["day_end"]), _t(v["missed_until"]), _t(v["form_due"]),
+                   _weekdays(v.get("days_off")))
         if not (sh.start < sh.day_end <= sh.missed_until and sh.start < sh.form_due):
             raise ValueError(f"shifts.yaml: extension {ext}: times out of order")
         shifts[str(ext)] = sh
@@ -98,13 +104,14 @@ def shift_for(ext: str | None, t: datetime) -> Shift | None:
     return r.shifts.get(ext)
 
 
-def is_work_date(d: date) -> bool:
-    return d.weekday() not in rules().holidays
+def is_work_date(d: date, sh: Shift | None = None) -> bool:
+    """Not a team holiday and, for an employee's shift, not one of his own days off."""
+    return d.weekday() not in rules().holidays and not (sh and d.weekday() in sh.days_off)
 
 
-def _next_work_date(d: date) -> date:
+def _next_work_date(d: date, sh: Shift) -> date:
     for _ in range(7):
-        if is_work_date(d):
+        if is_work_date(d, sh):
             return d
         d += timedelta(days=1)
     return d
@@ -116,7 +123,7 @@ def work_date(ext: str | None, t: datetime) -> date:
     sh = shift_for(ext, t)
     end = sh.day_end if sh else OLD_DAY_END
     d = local.date() + timedelta(days=1) if local.time() >= end else local.date()
-    return _next_work_date(d) if sh else d
+    return _next_work_date(d, sh) if sh else d
 
 
 def page_date(ext: str | None, t: datetime) -> date:
@@ -146,7 +153,7 @@ def day_start(ext: str | None, d: date) -> datetime:
         return old
     p = d - timedelta(days=1)
     for _ in range(7):
-        if is_work_date(p):
+        if is_work_date(p, sh):
             break
         p -= timedelta(days=1)
     return datetime.combine(p, sh.day_end, RIYADH)
@@ -162,4 +169,4 @@ def missed_counts(ext: str | None, t: datetime) -> bool:
     if sh is None:
         return True
     local = t.astimezone(RIYADH)
-    return is_work_date(local.date()) and sh.start <= local.time() < sh.missed_until
+    return is_work_date(local.date(), sh) and sh.start <= local.time() < sh.missed_until

@@ -4,6 +4,7 @@
 #                           page that day, so the server has time to analyse it)
 #   form_due              : every form of a work day is due by this time on that day
 #   holidays              : no work (missed calls don't count; the work moves to the next work day)
+#   days_off              : this employee's own weekly days off, on top of `holidays` (same effect, only for him)
 # The rules apply to calls from `from` on; older days keep the old rule (21:30 for everyone, no holidays).
 # An extension that is not listed here keeps the old rule. After a change: restart the app (it reads this at start).
 #   joined                : an extension that joined the team later counts only from this day (Riyadh): older calls
@@ -12,7 +13,7 @@ from: 2026-11-30
 holidays: [friday]
 shifts:
   "119": {start: "13:00", day_end: "21:30", missed_until: "22:15", form_due: "22:30"}   # Mahmoud Hesham
-  "104": {start: "08:00", day_end: "15:30", missed_until: "15:45", form_due: "16:00"}   # Ariam
+  "104": {start: "08:00", day_end: "15:30", missed_until: "15:45", form_due: "16:00", days_off: [saturday]}   # Ariam (off Friday + Saturday)
   "114": {start: "13:00", day_end: "21:30", missed_until: "22:15", form_due: "22:30"}   # Marwan (supervisor + agent)
 joined:
   "114": 2026-12-02     # set to the go-live day before the push

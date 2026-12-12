@@ -15,6 +15,8 @@ analyse the call). Friday is a holiday. Missed calls outside the shift don't cou
 | Every ticket of the work day is due by | 22:30 | 16:00 |
 
 - Friday = holiday: a missed call on Friday doesn't count; work that would land on Friday moves to Saturday.
+- 2026-12-12: **104 only** is also off on Saturday (`days_off` on her line in shifts.yaml): same effect as Friday, so her
+  work after Thursday 15:30 moves to Sunday (due 16:00). The rest of the team works on Saturday. Counts from 30 Nov.
 - Starts 30 Nov 2026; older days keep the old rules (past % unchanged).
 - Other extensions (after-sales 116, new ones) keep the old rule: work day ends 21:30, no holiday.
 
