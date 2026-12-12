@@ -61,8 +61,9 @@ This step needs AWS's approval of your request "Running On-Demand G and VT insta
 | Main / GPU instance type | Leave as they are | The size of each server |
 
 The box **"I acknowledge that AWS CloudFormation might create IAM resources"** must be ticked. "IAM resources"
-means permissions. The file creates two small ones: one lets AWS make the nightly disk copies, the other lets
-the schedule start the GPU server. Nothing else.
+means permissions. The file creates three small ones: one lets AWS make the nightly disk copies, one lets the
+schedule start the GPU server, and one lets the main server start the GPU server (`docs/aws.md` section 11, not live
+yet on 2026-12-12). Nothing else.
 
 ## 4. Who can reach what (the firewall rules in the file)
 

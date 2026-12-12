@@ -217,6 +217,36 @@ def test_cli_prints_one_number(session, engine, monkeypatch, capsys):
     assert out.out.strip() == "1" and "transcripts 1" in out.err
 
 
+def test_cli_oldest_prints_calls_and_minutes(session, engine, monkeypatch, capsys):
+    monkeypatch.setattr(cli.wiring, "session_factory", lambda: sessionmaker(engine, expire_on_commit=False))
+    monkeypatch.setenv("ASR_START_DATE", "2026-11-18")
+    monkeypatch.setenv("ASR_MODEL", MODEL)
+    monkeypatch.setenv("NLP_ENABLED", "false")
+    assert cli.main(["gpu-work", "--oldest"]) == 0
+    assert capsys.readouterr().out.strip() == "0 0"
+    make_call(session)
+    assert cli.main(["gpu-work", "--oldest"]) == 0
+    count, minutes = capsys.readouterr().out.split()
+    assert count == "1" and int(minutes) > 0
+
+
+def test_cli_oldest_without_a_database(monkeypatch, capsys):
+    import contextlib
+    monkeypatch.setattr(cli.wiring, "session_factory", lambda: lambda: contextlib.nullcontext())
+    hour_ago = datetime.now(timezone.utc) - timedelta(minutes=60, seconds=5)
+    monkeypatch.setattr(gpuwork, "pending", lambda *a: gpuwork.Work(2, 1, hour_ago))
+    assert cli.main(["gpu-work", "--oldest"]) == 0
+    assert capsys.readouterr().out == "3 60\n"
+    assert cli.main(["gpu-work"]) == 0
+    assert capsys.readouterr().out == "3\n"                          # the GPU server's own question: unchanged
+
+
+def test_oldest_min():
+    assert gpuwork.Work(0, 0, None).oldest_min(NOW) == 0
+    assert gpuwork.Work(1, 0, NOW - timedelta(minutes=19, seconds=59)).oldest_min(NOW) == 19
+    assert gpuwork.Work(1, 0, NOW + timedelta(minutes=2)).oldest_min(NOW) == 0      # PBX clock ahead of ours
+
+
 def test_cli_error_gives_no_number(monkeypatch, capsys):
     def boom():
         raise RuntimeError("postgresql://callsight:secret@10.20.1.10/callsight refused")

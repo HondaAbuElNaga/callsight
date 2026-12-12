@@ -1,0 +1,12 @@
+# MAIN server only. Installed by deploy/aws/install-gpu-wake.sh; started every 3 minutes by callsight-gpu-wake.timer.
+[Unit]
+Description=CallSight: start the GPU server when calls have waited long enough
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/callsight/gpu-wake.conf
+StateDirectory=callsight-gpu-wake
+ExecStart=/usr/bin/python3 /opt/callsight/deploy/aws/gpu_wake.py
+TimeoutStartSec=170

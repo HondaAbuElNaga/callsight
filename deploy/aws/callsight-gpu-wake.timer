@@ -1,0 +1,10 @@
+# MAIN server only. Installed by deploy/aws/install-gpu-wake.sh.
+[Unit]
+Description=CallSight: every 3 minutes, see if the GPU server is needed
+
+[Timer]
+OnCalendar=*:0/3
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

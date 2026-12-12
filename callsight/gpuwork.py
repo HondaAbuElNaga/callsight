@@ -43,6 +43,10 @@ class Work:
     def total(self) -> int:
         return self.transcripts + self.analyses
 
+    def oldest_min(self, now: datetime) -> int:
+        """Whole minutes since the hang-up of the call that waits longest; 0 when nothing waits."""
+        return 0 if self.oldest is None else max(0, int((now - self.oldest).total_seconds() // 60))
+
 
 def _unqueued_transcripts(cfg: asrq.AsrConfig):
     """Calls the transcript beat job will queue (not the ones it will mark `skipped`). None = automatic

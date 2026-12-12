@@ -77,8 +77,8 @@ Parameters:
     Default: "off"
     AllowedValues: ["off", "on"]
     Description: >-
-      "off" while the GPU server is being set up. "on" = AWS starts it at :00 and :30, from 08:00 to 23:30
-      Riyadh time, every day.
+      "off" while the GPU server is being set up, and when the main server wakes it on demand (gpu_wake.py).
+      "on" = AWS starts it at :00 and :30, from 08:00 to 23:30 Riyadh time, every day.
   MainInstanceType:
     Type: String
     Default: t3.medium
@@ -334,6 +334,9 @@ Resources:
       SubnetId: !Ref MainSubnet
       PrivateIpAddress: 10.20.1.10
       SecurityGroupIds: [!Ref MainSecurityGroup]
+      IamInstanceProfile: !If [HasGpu, !Ref MainProfile, !Ref "AWS::NoValue"]     # may start the GPU server (MainRole)
+      # HopLimit 1: only the server itself can use that permission, not the containers (the website runs in one).
+      MetadataOptions: { HttpEndpoint: enabled, HttpTokens: required, HttpPutResponseHopLimit: 1 }
       SourceDestCheck: false            # may pass on the GPU server's downloads during setup (see GpuRouteTable)
       DisableApiTermination: true       # cannot be deleted by a wrong click; see docs/aws.md "Remove everything"
       BlockDeviceMappings:
@@ -418,6 +421,38 @@ Resources:
           Ebs: { VolumeSize: 100, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
       Tags:
         - { Key: Name, Value: callsight-gpu }
+
+  # On-demand wake-up (deploy/aws/gpu_wake.py): the MAIN server may do one thing only in AWS: start this one server.
+  # The permission belongs to the server; no AWS key is stored on it.
+  MainRole:
+    Type: AWS::IAM::Role
+    Condition: HasGpu
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+
+  MainProfile:
+    Type: AWS::IAM::InstanceProfile
+    Condition: HasGpu
+    Properties:
+      Roles: [!Ref MainRole]
+
+  MainMayStartGpu:
+    Type: AWS::IAM::Policy
+    Condition: HasGpu
+    Properties:
+      PolicyName: start-the-gpu-server
+      Roles: [!Ref MainRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: ec2:StartInstances
+            Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${GpuServer}"
 
   # The schedule may do one thing only: start this one server. No AWS key is stored on any server for it.
   WakeRole:

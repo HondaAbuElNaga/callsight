@@ -4,6 +4,8 @@
 
 **Current position (2026-11-18) — START HERE in a new session:**
 
+- **2026-12-12 GPU server on demand**: the main server starts the GPU server when a call has waited 20 min and retries every 3 min when AWS refuses (22 of the :00/:30 wake-ups were lost 6–11 Dec). Full AWS guide incl. new-account setup, what changes, how to switch on: `docs/aws.md` (section 11). Code written, NOT live: needs push + stack update + `wake-on`.
+
 - **2026-12-05 no questions on forwarded tickets** (user decision): the person holding a forwarded problem no longer asks our agent anything. His notes on the ticket show on the story only («ملاحظة من …»); the agent's answer box, «أسئلة تنتظر ردك», the forwards-page need «questions» and the KPI agents' answers table are gone; each holder's 24 h is the clock (no «تأخر ليس بسببه»). The agent's update notes and the call summary still go on the ticket. Not pushed yet.
 
 - **2026-12-01 114 = supervisor + agent with one login** (`specs/2026-12-01-supervisor-agent/spec.md`, how-to `docs/supervisor-as-agent.md`): Marwan on ext 114 keeps his supervisor login and works as the agent on his own calls (form, notes, forward answers, agent locks), «مكالماتي» / «متابعاتي», KPI %, missed calls and shift like 119, counted from `joined` 2026-12-02. LIVE 2026-12-01.

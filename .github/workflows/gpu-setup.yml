@@ -28,8 +28,11 @@ on:
           - blind-reset
           - goldset-pick
           - call-status
+          - wake-on
+          - wake-off
+          - wake-log
       value:
-        description: "start-date: YYYY-MM-DD | blind-reset: yes-delete-blind-set | gpu-cmd: one command on the GPU server (never .env / compose config: the log is kept)"
+        description: "start-date: YYYY-MM-DD | blind-reset: yes-delete-blind-set | wake-on: GPU instance id (i-...) | gpu-cmd: one command on the GPU server (never .env / compose config: the log is kept)"
         required: false
         default: ""
 
@@ -171,6 +174,15 @@ jobs:
                  from c left join transcript t on t.call_id = c.id left join call_analysis a on a.call_id = c.id
                  order by c.start_time, t.id, a.id"
               "${MC[@]}" exec -T worker python -m callsight gpu-work ;;
+
+            wake-on)            # main server starts the GPU server when calls wait (gpu_wake.py). Needs the stack update first.
+              sudo bash "$M/deploy/aws/install-gpu-wake.sh" on "$VALUE" ;;
+
+            wake-off)           # back to the AWS schedule only (it must be on in the stack)
+              sudo bash "$M/deploy/aws/install-gpu-wake.sh" off ;;
+
+            wake-log)           # starts and refusals of the last 24 hours
+              sudo bash "$M/deploy/aws/install-gpu-wake.sh" status ;;
 
             goldset-pick)       # main server: choose + cut the 30 gold calls (once; refuses if a set exists) from calls
               # that already have the speaker split, so page "من يتكلم أولاً" is ready at once. Prints counts only.

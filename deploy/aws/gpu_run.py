@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Boot service of the AWS GPU server (spec 2026-11-15-aws-deploy): start the three containers, work until nothing
 is left, then power the server off. Started by systemd at every boot (callsight-gpu.service); the server itself is
-started by the EventBridge schedule. Needs only Python 3 from the system (no packages).
+started by the main server when calls wait (gpu_wake.py) or by the EventBridge schedule. Needs only Python 3 from the system (no packages).
 
 Rules:
   - every 30 s ask the main database "how many calls still wait?" (python -m callsight gpu-work --queue)

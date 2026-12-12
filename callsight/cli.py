@@ -51,8 +51,9 @@
   rating-set status                per day: picked / transcribed / analysed / rated
   pbx-unblock            allow PBX logins again after a refused login / token limit set pbx:auth_blocked
                          (fix the cause first: Client ID/Secret, PBX API IP allow-list, other programs' logins)
-  gpu-work [--queue]     AWS: how many calls still wait for a transcript or an analysis (one number; 0 = the
-                         GPU server may power off). --queue also queues them now (no wait for the 5-min jobs)
+  gpu-work [--queue] [--oldest]  AWS: how many calls still wait for a transcript or an analysis (one number; 0 = the
+                         GPU server may power off). --queue also queues them now (no wait for the 5-min jobs).
+                         --oldest prints "<calls> <minutes the oldest one has waited>"
   live                   live call board service (one PBX WebSocket). Does nothing unless LIVE_ENABLED=true;
                          in Docker: docker compose --profile live up -d live   (office LAN only)
 """
@@ -62,7 +63,7 @@ import argparse
 import getpass
 import logging
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from . import app as wiring
 from .config import RIYADH
@@ -124,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     rs.add_argument("--days", default=""); rs.add_argument("--n", type=int, default=500)
     sub.add_parser("pbx-unblock")
     gw = sub.add_parser("gpu-work"); gw.add_argument("--queue", action="store_true")
+    gw.add_argument("--oldest", action="store_true")
     sub.add_parser("live")
     for name in ("forward-sync", "forward-targets", "forward-send", "forward-poll"):
         sub.add_parser(name)
@@ -301,7 +303,8 @@ def _analyze(a: argparse.Namespace, p: argparse.ArgumentParser) -> int:
 
 
 def _gpu_work(a: argparse.Namespace) -> int:
-    """DB (+ Redis with --queue). Prints ONE number on stdout; details go to stderr. Any error = exit code 1
+    """DB (+ Redis with --queue). Prints ONE number on stdout (--oldest: "<calls> <minutes the oldest
+    one has waited>", for deploy/aws/gpu_wake.py); details go to stderr. Any error = exit code 1
     and no number, so the GPU server never powers off because of a failed check."""
     from . import gpuwork
     from .analysis.settings import LlmConfig
@@ -318,7 +321,7 @@ def _gpu_work(a: argparse.Namespace) -> int:
         return 1
     print(f"transcripts {work.transcripts}, analyses {work.analyses}"
           + ("" if nlp else " (NLP_ENABLED is off: analyses are not counted)"), file=sys.stderr)
-    print(work.total)
+    print(f"{work.total} {work.oldest_min(datetime.now(timezone.utc))}" if a.oldest else work.total)
     return 0
 
 
