@@ -11,7 +11,8 @@ Everything about the servers in one place. Written 2026-11-15, rewritten 2026-12
 | Daily use, cost, backups, removing it | Sections 5–10 |
 | **The change of 2026-12-12**: what it was, what it becomes, how to switch it on | Section 11 |
 
-Sections 1–10 describe what is **live today**. Section 11 is written and tested on the PC but **not live yet**.
+Sections 1–10 describe the setup with the 30-minute schedule. Since 2026-12-12 16:24 the on-demand wake-up of section 11
+runs **next to it**.
 
 ## 1. What runs where
 
@@ -377,7 +378,11 @@ would already be inside our AWS account. Revisit if a third server or another ne
 
 ## 11. The change of 2026-12-12: start the GPU server on demand
 
-**State: code written, not live.** Nothing in AWS or on the servers has changed yet.
+**State 2026-12-12: steps 1–5 of 11d done, both ways run together.** The schedule stays on for now: the server's own
+figure for the last 7 days is a median of 4.9 minutes from hang-up to text (longest 99; 396 calls, text
+only, calls whose recording came over an hour late are not counted). With the schedule off, the first
+20-minute rule would have made many calls slower, so the wait was lowered to **5 minutes** the same day (reasons in 11b).
+Next: see a few real starts by the main server in `wake-log`, then step 7.
 
 ### 11a. The problem
 
@@ -395,16 +400,28 @@ Also, the schedule starts the server 32 times a day even when no call waits. Tha
 | | Now (live) | After the change |
 |---|---|---|
 | Who starts the GPU server | An AWS clock, at :00 and :30 | The main server, when calls wait |
-| When | 32 times a day, needed or not | The oldest call has waited 20 minutes. From 23:30: any waiting call (last look about 23:42) |
+| When | 32 times a day, needed or not | The oldest call has waited 5 minutes. From 23:30: any waiting call (last look about 23:42) |
 | How often it looks | Every 30 minutes | Every 3 minutes, 08:00–23:45 Riyadh time |
 | AWS refuses | Gives up (see above) | Tries again 3 minutes later, until it works |
-| Normal wait before work starts | 0–30 minutes | About 20–23 minutes |
+| Normal wait before work starts | 0–30 minutes | About 5–10 minutes |
 | A day without calls | About $1 | $0 |
 | Who switches it off | `gpu_run.py` on the GPU server | The same, unchanged |
 
-**Why wait 20 minutes and not start at once?** Every start costs about 3 empty minutes. Starting for each single call
-would cost more than today on a busy day. 20 minutes collects several calls per start. There are also at least 20
-minutes between two starts (10 from 23:30 on).
+**Why 5 minutes?** Every start costs about 3 empty minutes, and calls come in groups, so a short wait lets one start serve
+several calls. Once the server is on, new calls are done at once. There are at least 10 minutes between two starts.
+
+A simulation of one week (395 calls, our real number; assumed call times, so trust the order more than the figures):
+
+| | 9 of 10 calls have their text within | GPU running cost a month |
+|---|---|---|
+| Schedule only | 21–32 min | $90–125 |
+| Schedule + on demand, 20 min | 20–25 min | $90–125 |
+| On demand only, 20 min | 24–26 min | $55–100 |
+| **On demand only, 5 min** | **9–12 min** | **$70–135** |
+
+The expensive end is a day with calls spread evenly: one every 15 minutes costs about $2.50 a day more than the schedule.
+With a call every 5 minutes the server stays on nearly all day (about $10) in both ways. If the real cost is too high,
+raise `WAIT_MIN` in `gpu_wake.py` to 10.
 
 **What this does not protect against:** if a program on the GPU server is broken and the calls never finish, the server
 runs up to 3 hours, powers off and is started again. That could cost about $10 a day until someone notices. The old
@@ -413,8 +430,8 @@ schedule has the same weakness. The sign is the warning for waiting calls on the
 **What it does not solve:** when AWS has no free GPU server for hours, we still wait. If that comes back, the next step
 is a second, sleeping GPU server in another zone (≈ $10 a month for its disk).
 
-**Cost, honestly:** quiet days get cheaper, up to about $1 a day. Busy days stay about the same. The goal is fewer
-missed wake-ups, not a smaller bill.
+**Cost, honestly:** quiet days get cheaper, up to about $1 a day; busy days depend on how the calls are spread. While both
+ways run together the cost is higher than with either one alone.
 
 ### 11c. What changes in the code
 
@@ -475,11 +492,11 @@ Good to know once the schedule is off:
 
 | Line | Meaning |
 |---|---|
-| `GPU server started: 4 waiting, oldest 21 min` | Normal |
+| `GPU server started: 4 waiting, oldest 6 min` | Normal |
 | `not started (…): AWS has no free GPU server right now […]; next try in 3 minutes` | AWS is short of servers. Wait |
 | `not started (…): the GPU server is probably still powering off […]` | Normal, works at the next try |
 | `active` / `inactive` (first line) | The on-demand wake-up is on / off |
 | `not started (…): NoCredentialsError` or `UnauthorizedOperation` | The permission is missing: stack update not done, or undone |
-| `not started (…): ConnectTimeoutError` or `ReadTimeoutError` | AWS did not answer. Next try after 20 minutes, in case it did start |
+| `not started (…): ConnectTimeoutError` or `ReadTimeoutError` | AWS did not answer. Next try after 10 minutes, in case it did start |
 | `work left unknown (is the worker running?)` | The main server's `worker` does not answer. Normal for a few minutes during an update |
-| nothing at all | No call waited 20 minutes, the GPU server was already on or started less than 20 minutes ago, or it is night |
+| nothing at all | No call waited 5 minutes, the GPU server was already on or started less than 10 minutes ago, or it is night |

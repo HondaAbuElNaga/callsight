@@ -8,8 +8,9 @@ Each run:
      so calls of the late evening are not left for the morning.
   4. AWS refuses (no free GPU server, or ours is still powering off): nothing is lost, the next run asks again.
 
-Why not start for every single call: each start costs about 3 minutes of empty running, so on a busy day that would
-cost more than the old "every 30 minutes" schedule. MIN_GAP_MIN (time between two starts) limits the number of starts
+Why 5 minutes: calls come in groups, so a short wait lets one start serve several calls; each start costs about 3
+minutes of empty running. 20 minutes was the first value; a simulation (docs/aws.md 11b) showed 5 is clearly faster for
+about the same cost. MIN_GAP_MIN (time between two starts) limits the number of starts
 when something is broken and the GPU server keeps powering off without finishing. The start time is therefore written
 BEFORE AWS is asked and taken back only when AWS says no: if it cannot be written, nothing is started.
 
@@ -32,9 +33,8 @@ from datetime import datetime, time as clock_time, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-WAIT_MIN = 20                       # start when the oldest call has waited this long
-MIN_GAP_MIN = 20                    # at least this long between two starts
-LATE_GAP_MIN = 10                   # the same from LAST_PASS on, so a start at 23:27 does not block the last pass
+WAIT_MIN = 5                        # start when the oldest call has waited this long
+MIN_GAP_MIN = 10                    # at least this long between two starts
 DAY_START = clock_time(8, 0)        # Riyadh time
 LAST_PASS = clock_time(23, 30)      # from here on any waiting call is enough
 DAY_END = clock_time(23, 45)
@@ -52,8 +52,7 @@ def why_start(count: int, oldest_min: int, now: datetime, last_start: float | No
     local = now.astimezone(RIYADH).time()
     if count <= 0 or not DAY_START <= local < DAY_END:
         return None
-    gap = LATE_GAP_MIN if local >= LAST_PASS else MIN_GAP_MIN
-    if last_start is not None and 0 <= now.timestamp() - last_start < gap * 60:
+    if last_start is not None and 0 <= now.timestamp() - last_start < MIN_GAP_MIN * 60:
         return None
     if oldest_min >= WAIT_MIN:
         return f"{count} waiting, oldest {oldest_min} min"

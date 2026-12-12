@@ -40,8 +40,8 @@ class Box:
 
 @pytest.mark.parametrize("count,oldest,now,starts", [
     (0, 0, at(12), False),                  # nothing waits
-    (5, 19, at(12), False),                 # not long enough yet: collect a few calls
-    (1, 20, at(12), True),
+    (5, 4, at(12), False),                  # not long enough yet: collect a few calls
+    (1, 5, at(12), True),
     (9, 500, at(7, 59), False),             # night: the calls wait for 08:00
     (9, 500, at(8), True),
     (1, 2, at(23, 29), False),
@@ -54,16 +54,16 @@ def test_when_it_starts(count, oldest, now, starts):
     assert (gpu_wake.why_start(count, oldest, now, None) is not None) is starts
 
 
-def test_at_least_20_minutes_between_two_starts():
+def test_at_least_10_minutes_between_two_starts():
     now = at(12)
     def ago(minutes):
         return now.timestamp() - minutes * 60
-    assert gpu_wake.why_start(3, 90, now, ago(19)) is None
-    assert gpu_wake.why_start(3, 90, now, ago(20)) is not None
+    assert gpu_wake.why_start(3, 90, now, ago(9)) is None
+    assert gpu_wake.why_start(3, 90, now, ago(10)) is not None
     assert gpu_wake.why_start(3, 90, now, ago(-5)) is not None      # a time in the future (clock corrected) is ignored
 
 
-def test_shorter_gap_in_the_last_pass():
+def test_a_late_start_does_not_block_the_last_pass():
     started = at(23, 27).timestamp()
     assert gpu_wake.why_start(1, 1, at(23, 36), started) is None
     assert gpu_wake.why_start(1, 1, at(23, 39), started) is not None    # not left for the morning
