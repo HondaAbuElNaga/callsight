@@ -61,8 +61,8 @@ Yeastar portal.
 ## 5. New agents, teams and accounts
 
 1. One new employee: use the admin page, panel «تحويلات الفريق» (no deploy). A new queue or team: `config/teams.yaml`.
-2. `docker compose run --rm worker python -m callsight backfill --days 7` to load its recent calls.
-3. Web login for the agent (sees only their own answered/made calls and own KPIs):
+2. `docker compose run --rm worker python -m callsight backfill --days 7` to load its recent calls (after a `teams.yaml` edit only; the page loads the calls of today itself).
+3. Web login for the agent: admin page, or the command line (sees only their own answered/made calls and own KPIs):
    `docker compose run --rm worker python -m callsight create-user NAME --role agent --ext 104 --generate`
    Changing an agent's extension: `... set-ext NAME --ext 119` (ends their open logins).
    Known limit: an agent who only took the 2nd leg of a transferred call does not see that call.
