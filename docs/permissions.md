@@ -21,7 +21,8 @@ Request  ->  1. who are you?            ->  2. role from the database     ->  3.
 ## 2. Pages (what each person sees in the menu)
 
 **Supervisor who is also an agent (spec 2026-12-01, ext 114 = Marwan):** one supervisor login whose ext is also in a
-team in `config/teams.yaml`. He keeps every supervisor right below; on the calls of HIS ext he also works as the agent
+team (`config/teams.yaml`, or added on the admin page). An agent login is refused (409) on an extension that any active
+login holds, so nobody takes over his. He keeps every supervisor right below; on the calls of HIS ext he also works as the agent
 (form, notes, student search, forward answers and notes on the ticket, with the agent's deadline locks; the form
 payload says `mine: true`), never «اسأل المشرف» (he is the one asked). Only when no active agent account holds his
 ext (the admin page refuses a supervisor on an agent's ext). His calls count in the KPI % and missed calls only from his `joined` day in `config/shifts.yaml`.

@@ -51,7 +51,7 @@ export function TeamPanel({ team, run, error }: Props) {
     return `حُفظت مواعيد ${edit.ext}.`;
   });
   const undo = (r: TeamRow) => {
-    if (!window.confirm(`التراجع عن إضافة التحويلة ${r.ext}؟ مكالماته تخرج من أرقام الفريق ولا تُحمَّل تسجيلات جديدة، وما حُمّل يبقى في السجل حتى تحذفه.`)) return;
+    if (!window.confirm(`التراجع عن إضافة التحويلة ${r.ext}؟ مكالماته تخرج من أرقام الفريق ولا تُحمَّل بقية تسجيلاتها، وما حُمّل يبقى في السجل حتى تحذفه.`)) return;
     say(async () => { await api.undoTeamExt(r.ext); return `أُلغيت إضافة ${r.ext}.`; });
   };
 

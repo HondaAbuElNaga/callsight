@@ -162,3 +162,5 @@ the HR/legal OK.
   filter + tag; "لا تحتاج متابعة" counter/filter + KPI/PDF columns; "تحتاج حل" side section whatever the dates;
   supervisor one-line view), 3-agent review per part; parts 1–4 live 2026-11-18 (forward chain, questions/answers, forwards KPI,
   training lookup); the first real test ticket (D5) is left (idea: user)
+- [~] Admin adds an employee extension with work hours on the admin page, no file edit or restart
+  ([spec](../specs/2026-12-23-team-editor/spec.md)): built + reviewed 2026-12-23, waits for "ok push" (idea: user)

@@ -1,6 +1,6 @@
 # Add an employee extension from the admin page (2026-12-23)
 
-Status: approved (user 2026-12-23: "review the plan by 3 sub agents and solve any error, then go ahead")
+Status: built and reviewed, not live yet; approved (user 2026-12-23: "review the plan by 3 sub agents and solve any error, then go ahead")
 
 User's request (2026-12-23): creating an agent login for 604 failed with "extension '604' is not a team extension in
 teams.yaml". The user wants to do this from the admin page, not by editing files.
@@ -35,7 +35,8 @@ login there. No file edit, no deploy, no restart.
    A change also applies to past days, like an edit of `shifts.yaml`; the page says so. The page reminds that a
    customer-service extension must be in the phone system's queue (abandoned queue calls count for it).
 6. **Undo a wrong add:** only on the day it was added, only while no login (any role) holds it and no form is saved on
-   its calls. Calls already loaded stay in the call list.
+   its calls. The worker then takes its calls out of the team numbers and stops recordings not downloaded yet; what
+   was already downloaded stays until an admin deletes it.
 7. **Speed:** the API at once; workers and the live board within 3 minutes when no backup or report is running; no restart.
 8. **Extension pickers:** new login and «تغيير التحويلة» list, for an agent, only team extensions without an active
    login of any role; the server refuses the others (409), so nobody takes over 114 by mistake.
@@ -45,18 +46,18 @@ login there. No file edit, no deploy, no restart.
 11. **Nothing changes** for the current four extensions.
 
 ## Acceptance criteria
-- [ ] Add 604 through the API, then creating an agent login on 604 works (refused before).
-- [ ] Every refusal of requirement 3, wrong hours, a second add (409).
-- [ ] A 604 call from today, below the ingest cursor, is loaded; yesterday's is not.
-- [ ] 604 before its start day: no form, no missed call; after it: both. Its hours are used in the KPI %.
-- [ ] Changing hours works, is logged old -> new; a file extension is refused.
-- [ ] Undo works on the same day; refused the next day, with a login, or with a saved form.
-- [ ] An agent login on 114 is refused while its supervisor is active.
-- [ ] The live service shows a 604 call after the list changes, with no restart; a missing or bad key keeps the last list.
-- [ ] A refresh that started before an add does not undo it.
-- [ ] Supervisor, agent, and an API key acting as admin get 403.
-- [ ] With an empty table, teams and shifts equal the config files; a KPI report reads the table at most once.
-- [ ] Full pytest passes; web build OK; the flow is checked in the browser.
+- [x] Add 604 through the API, then creating an agent login on 604 works (refused before).
+- [x] Every refusal of requirement 3, wrong hours, a second add (409).
+- [x] A 604 call from today, below the ingest cursor, is loaded; yesterday's is not.
+- [x] 604 before its start day: no form, no missed call; after it: both. Its hours are used in the KPI %.
+- [x] Changing hours works, is logged old -> new; a file extension is refused.
+- [x] Undo works on the same day; refused the next day, with a login, or with a saved form.
+- [x] An agent login on 114 is refused while its supervisor is active.
+- [x] The live service shows a 604 call after the list changes, with no restart; a missing or bad key keeps the last list.
+- [x] A refresh that started before an add does not undo it.
+- [x] Supervisor, agent, and an API key acting as admin get 403.
+- [x] With an empty table, teams and shifts equal the config files; a KPI report reads the table at most once.
+- [x] Full pytest passes; web build OK; the flow is checked in the browser.
 
 ## Technical approach
 - `./config` is read-only in every container. New table `team_extension` (migration 0034). YAML = base, table =
@@ -77,4 +78,15 @@ login there. No file edit, no deploy, no restart.
 Accepted: stop / turn on again cut; start day fixed to today with an exact load window; cache design; injectable reader;
 branch supervisors refused; key acting as admin refused; lock; refresh race; live fallback; Arabic messages; 114 guard;
 hours check; no manual `live` restart (the deploy does it); KPI page text about 119/104 hours made general.
-Not taken: storing queue membership (a reminder on the page is enough).
+
+Known limits: an extension deleted from the phone system stays in the picker (the `agent` table is never emptied);
+a report longer than 30 s may read the table twice.
+
+## Code review (2026-12-23, 3 agents: bugs, security, accuracy)
+No critical or high finding. Fixed: older calls of a new extension came in through the normal ingest and the nightly
+check; undo left calls in the team numbers, also while a load was running; the list used a second connection of the
+request pool; a stopped login could not let go of its extension; the command line skipped the active-login rule;
+refusals were shown only at the top of the page; weak tests. Not taken: one load job per day for several adds (each
+is short, admin only).
+
+Not taken in the plan: storing queue membership (a reminder on the page is enough).

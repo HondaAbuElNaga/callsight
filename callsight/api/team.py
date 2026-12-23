@@ -16,10 +16,10 @@ from sqlalchemy.orm import Session
 from .. import roster, shifts
 from ..agent_score import TEAM as HOURS_TEAM          # customer_service: the only team whose KPI % uses work hours
 from ..config import RIYADH
-from ..db.models import (Agent, AppUser, Call, CallFollowup, CallFollowupNote, CallLeg, ForwardPerson, JobRun, Queue,
+from ..db.models import (Agent, AppUser, Call, CallFollowup, CallFollowupNote, ForwardPerson, JobRun, Queue,
                          TeamExtension)
-from ..ingest.classify import TeamConfig, is_team_call
-from ..ingest.service import day_bounds
+from ..ingest.classify import TeamConfig
+from ..ingest.service import let_go
 
 log_ = logging.getLogger(__name__)
 EXT = re.compile(r"[0-9]{1,6}")
@@ -86,12 +86,12 @@ def shift_dict(sh: shifts.Shift | None) -> dict | None:
 
 def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
 
-    def send(kind: str, day: date | None = None, again: bool = False) -> bool | None:
+    def send(kind: str, day: date | None = None, again: bool = False, ext: str | None = None) -> bool | None:
         """None = the worker queue cannot be reached (the saved change stays; the nightly check loads the calls)."""
         if cfg.team_job is None:
             return None
         try:
-            return cfg.team_job(kind, day, again)
+            return cfg.team_job(kind, day, again, ext)
         except Exception as exc:  # noqa: BLE001
             log_.warning("team job %s not sent (%s)", kind, type(exc).__name__)
             return None
@@ -109,23 +109,6 @@ def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
         if r is None or ext in base_teams(cfg).ext_team:
             raise HTTPException(404, f"التحويلة {ext} ليست مضافة من هذه الصفحة")
         return r
-
-    def let_go(s: Session, r: TeamExtension) -> int:
-        """Today's calls that were saved only because of this extension: out of the team's numbers, and recordings
-        not downloaded yet are not downloaded (so not transcribed). What was downloaded stays until an admin
-        deletes it. A new add of the extension brings them back (ingest_rows sets team and recording again)."""
-        without = team_now(s, cfg)
-        without = TeamConfig({e: t for e, t in without.ext_team.items() if e != r.ext}, without.queue_team)
-        ids = select(CallLeg.call_id).where(or_(CallLeg.to_number == r.ext, CallLeg.from_number == r.ext))
-        n = 0
-        for c in s.scalars(select(Call).where(Call.id.in_(ids), Call.start_time >= day_bounds(r.joined)[0],
-                                              Call.team.in_(set(without.ext_team.values()))).with_for_update()):
-            if is_team_call(s.scalars(select(CallLeg.raw).where(CallLeg.call_id == c.id)).all(), without):
-                continue
-            c.team, n = None, n + 1
-            if c.recording_status in ("pending", "error"):
-                c.recording_status = "none"
-        return n
 
     def free_phones(s: Session, taken: TeamConfig) -> list[Agent]:
         """Phone-system extensions that may join a team."""
@@ -223,12 +206,15 @@ def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
         agent = s.get(Agent, ext)
         if agent is not None:
             agent.team, agent.in_team = None, False
-        n = let_go(s, r)
-        log(s, user, "team_undo", f"{ext} {r.team} calls:{n}")
+        day = r.joined
+        log(s, user, "team_undo", f"{ext} {r.team}")
         s.delete(r)
         s.commit()
         roster.clear()
-        send("publish")
+        # its calls leave the team on the worker, after a load that may still be running; no queue: here, now
+        if not send("undo", day, ext=ext):
+            let_go(s, ext, day, team_now(s, cfg))
+            s.commit()
         return {"ok": True}
 
     @app.post("/api/admin/team/refresh")

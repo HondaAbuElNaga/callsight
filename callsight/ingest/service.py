@@ -167,6 +167,29 @@ def run_load_day(session: Session, pbx: PbxAdapter, team: TeamConfig, day: date)
     return res
 
 
+def let_go(session: Session, ext: str, day: date, team: TeamConfig) -> int:
+    """The add of `ext` on `day` was undone (admin page); team = the list without it. Calls saved only because of it
+    leave the team's numbers and their recordings are not downloaded any more (so not transcribed); what was downloaded
+    stays until an admin deletes it. A queue call it answered goes back to the queue's team. Adding it again brings
+    them back (ingest_rows). Caller commits. Returns the calls changed."""
+    ids = select(CallLeg.call_id).where((CallLeg.to_number == ext) | (CallLeg.from_number == ext))
+    n = 0
+    for c in session.scalars(select(Call).where(Call.id.in_(ids), Call.start_time >= day_bounds(day)[0],
+                                                Call.team.is_not(None), Call.team != FORWARD_TEAM)
+                             .order_by(Call.id).with_for_update()):
+        legs = list(session.scalars(select(CallLeg.raw).where(CallLeg.call_id == c.id)))
+        own = team_for(legs, team)
+        if is_team_call(legs, own):
+            new = classify(legs, own).team
+        else:
+            new = None
+            if c.recording_status in ("pending", "error"):
+                c.recording_status = "none"
+        if new != c.team:
+            c.team, n = new, n + 1
+    return n
+
+
 # ---------- recordings ----------
 
 def check_wav(path: Path) -> None:

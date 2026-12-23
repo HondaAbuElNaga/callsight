@@ -15,7 +15,7 @@ from callsight import agent_score, followups as fu, kpi, roster, shifts
 from callsight.api import auth
 from callsight.api.main import ApiConfig, create_app
 from callsight.config import RIYADH, load_teams, ROOT
-from callsight.db.models import (AdminLog, Agent, AppUser, Call, CallFollowup, ForwardPerson, Queue,
+from callsight.db.models import (AdminLog, Agent, AppUser, Call, CallFollowup, CallLeg, ForwardPerson, Queue,
                                  TeamExtension)
 from callsight.ingest import service
 from callsight.ingest.classify import TeamConfig, to_number
@@ -49,7 +49,7 @@ def web(env, tmp_path, monkeypatch):  # noqa: F811
     jobs = []
     app = create_app(Session, ApiConfig(
         secret=SECRET, audio_dir=tmp_path, teams=lambda: roster.merge_teams(TEAM, roster.rows()),
-        file_teams=lambda: TEAM, team_job=lambda k, d, again: jobs.append((k, d, again)) or True))
+        file_teams=lambda: TEAM, team_job=lambda k, d, again, ext: jobs.append((k, d, again)) or True))
     client = TestClient(app)
     login(client, "root")
     yield SimpleNamespace(c=client, S=Session, jobs=jobs, ids=ids)
@@ -181,7 +181,52 @@ def _day_rows():
             row(900003, "Y119", midnight - timedelta(minutes=5), "119")]
 
 
-def test_only_todays_calls_of_a_new_extension_are_loaded_and_undo_lets_them_go(web):
+def run_job(monkeypatch, web, name, *args, pbx=None):
+    """The real worker task on the test database, with a fake phone system and Redis."""
+    from callsight import app as wiring, jobs
+    redis = FakeRedis()
+    monkeypatch.setattr(wiring, "session_factory", lambda: web.S)
+    monkeypatch.setattr(wiring, "file_teams", lambda: TEAM)
+    monkeypatch.setattr(wiring, "pbx", lambda: pbx)
+    monkeypatch.setattr(jobs, "redis_client", lambda: redis)
+    monkeypatch.setattr(jobs.fetch_recordings, "delay", lambda: None)
+    return getattr(jobs, name)(*args), json.loads(redis.get(roster.LIVE_KEY) or "null")
+
+
+def test_worker_jobs(web, monkeypatch):
+    web.c.post("/api/admin/team", json=BODY)
+    pbx = ts.FakePbx(_day_rows())
+    out, live = run_job(monkeypatch, web, "load_team_day", riyadh_today().isoformat(), pbx=pbx)
+    assert out["calls"] == 1 and live == {"604": "customer_service"}
+
+    def add_605():                                       # added while the phone system answers the refresh
+        with web.S() as s:
+            s.add(TeamExtension(ext="605", team="after_sales", joined=riyadh_today()))
+            s.commit()
+        return [{"ext": "605", "name": "O"}, {"ext": "604", "name": "N"}]
+    pbx.list_extensions = add_605
+    run_job(monkeypatch, web, "sync_agents", pbx=pbx)
+    with web.S() as s:
+        assert s.get(Agent, "605").in_team and s.get(Agent, "604").in_team
+    n, _ = run_job(monkeypatch, web, "undo_team_ext", "604", riyadh_today().isoformat())
+    assert n == 0                                        # still (again) in the team: nothing is taken away
+
+
+def test_the_page_sends_tasks_the_worker_knows(monkeypatch):
+    from callsight import app as wiring, jobs
+    from callsight.api.main import _team_job
+    sent, redis = [], FakeRedis()
+    monkeypatch.setattr(wiring, "redis_client", lambda: redis)
+    monkeypatch.setattr(jobs.celery, "send_task", lambda name, args=(), **kw: sent.append((name, list(args), kw["queue"])))
+    day = date(2026, 12, 23)
+    assert _team_job("load", day, False) and _team_job("load", day, True) and not _team_job("load", day, True)
+    assert _team_job("sync", None, True) and not _team_job("sync", None, True)
+    assert _team_job("undo", day, False, "604")
+    assert all(name in jobs.celery.tasks and q == "ingest" for name, _, q in sent) and len(sent) == 4
+    assert sent[-1][1] == ["604", "2026-12-23"] and sent[0][1] == ["2026-12-23"]
+
+
+def test_only_todays_calls_of_a_new_extension_are_loaded_and_undo_lets_them_go(web, monkeypatch):
     web.c.post("/api/admin/team", json=BODY)
     team, pbx = roster.merge_teams(TEAM, roster.rows()), ts.FakePbx(_day_rows())
     with web.S() as s:
@@ -195,8 +240,17 @@ def test_only_todays_calls_of_a_new_extension_are_loaded_and_undo_lets_them_go(w
         c = s.scalars(select(Call).where(Call.uid == "T604")).one()
         assert (c.team, c.agent_ext, c.recording_status) == ("customer_service", "604", "pending")
         kept = {x.id: x.team for x in s.scalars(select(Call).where(Call.uid != "T604"))}
-    assert web.c.delete("/api/admin/team/604").status_code == 200 and web.jobs[-1][0] == "publish"
+    assert web.c.delete("/api/admin/team/604").status_code == 200
+    assert web.jobs[-1] == ("undo", riyadh_today(), False)
     with web.S() as s:
+        q = s.scalars(select(Call).where(Call.uid == "Y119")).one()
+        q.team, q.start_time = "after_sales", datetime.now(RIYADH)       # as if 604 had answered the team's call
+        leg = s.scalars(select(CallLeg).where(CallLeg.uid == "Y119")).one()
+        leg.from_number = "604"
+        kept[q.id] = "customer_service"
+        s.commit()
+        run_job(monkeypatch, web, "undo_team_ext", "604", riyadh_today().isoformat())
+        s.expire_all()
         c = s.scalars(select(Call).where(Call.uid == "T604")).one()
         assert (c.team, c.recording_status) == (None, "none")
         assert {x.id: x.team for x in s.scalars(select(Call).where(Call.uid != "T604"))} == kept
@@ -243,6 +297,7 @@ def test_waiting_readers_use_one_read(monkeypatch):
     assert len(reads) == 1
 
 
+@pytest.mark.shifts
 def test_a_kpi_report_reads_the_table_once(web, monkeypatch):
     reads, src = [], roster.source
     web.c.post("/api/admin/team", json=BODY)
