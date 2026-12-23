@@ -216,7 +216,13 @@ def _ask_password(generate: bool) -> tuple[str, bool]:
 
 
 def _users(a: argparse.Namespace) -> int:
+    from . import roster
     from .api import auth
+
+    def free(s, role: str) -> None:            # same rule as the admin page: nobody takes over an active login's ext
+        roster.lock(s)
+        if who := auth.agent_ext_holder(s, role, a.ext, a.username):
+            raise ValueError(f"extension {a.ext} is used by the active login {who}")
     try:
         with wiring.session_factory()() as s:
             if a.cmd == "disable-user":
@@ -224,11 +230,13 @@ def _users(a: argparse.Namespace) -> int:
                 print(f"user {a.username} disabled")
                 return 0
             if a.cmd == "set-ext":
+                free(s, auth._get(s, a.username).role)      # noqa: SLF001
                 auth.set_ext(s, a.username, a.ext, wiring.teams().ext_team)
                 print(f"user {a.username} now has extension {a.ext} (open logins ended)")
                 return 0
             pw, generated = _ask_password(a.generate)
             if a.cmd == "create-user":
+                free(s, a.role)
                 auth.create_user(s, a.username, pw, a.role, a.ext, wiring.teams().ext_team)
                 print(f"user {a.username.lower()} created ({a.role})")
             else:

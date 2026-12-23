@@ -15,13 +15,16 @@ import re
 import threading
 import time
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, datetime, time as dtime
+from functools import lru_cache
 from typing import Callable, Iterable
 
-from sqlalchemy import select, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 
 from . import shifts
+from .config import RIYADH
 from .ingest.classify import TeamConfig
 
 CACHE_SECONDS = 30.0
@@ -44,30 +47,41 @@ def read(s: Session) -> tuple[Row, ...]:
     return tuple(Row(r.ext, r.team, r.joined, r.hours) for r in s.scalars(select(T).order_by(T.ext)))
 
 
+@lru_cache(maxsize=1)
+def _engine():
+    """Its own connection, not one of the request pool: a page already holds one while it asks for the list, and
+    with a full pool every page would wait for a second one that never comes."""
+    from .app import settings
+    return create_engine(settings().database_url, poolclass=NullPool, hide_parameters=True)
+
+
 def _from_db() -> tuple[Row, ...]:
-    from .app import session_factory
-    with session_factory()() as s:
+    with Session(_engine()) as s:
         return read(s)
 
 
 source: Callable[[], tuple[Row, ...]] = _from_db      # tests replace it (conftest: empty)
 _guard = threading.Lock()
+_reading = threading.Lock()          # one reader at a time; the others then use its result
 _copy: tuple[float, tuple[Row, ...]] | None = None
 _generation = 0
 
 
 def rows() -> tuple[Row, ...]:
     global _copy
-    now = time.monotonic()
     got = _copy
-    if got is not None and now - got[0] < CACHE_SECONDS:
+    if got is not None and time.monotonic() - got[0] < CACHE_SECONDS:
         return got[1]
-    gen = _generation
-    fresh = tuple(source())
-    with _guard:
-        if gen == _generation:       # cleared while we were reading: that read may be old, do not keep it
-            _copy = (now, fresh)
-    return fresh
+    with _reading:
+        got, now = _copy, time.monotonic()
+        if got is not None and now - got[0] < CACHE_SECONDS:
+            return got[1]
+        gen = _generation
+        fresh = tuple(source())
+        with _guard:
+            if gen == _generation:       # cleared while we were reading: that read may be old, do not keep it
+                _copy = (now, fresh)
+        return fresh
 
 
 def clear() -> None:
@@ -80,8 +94,11 @@ def clear() -> None:
 # ---------- merging (pure) ----------
 
 def merge_teams(base: TeamConfig, extra: Iterable[Row]) -> TeamConfig:
-    add = {r.ext: r.team for r in extra if r.ext not in base.ext_team}
-    return replace(base, ext_team={**base.ext_team, **add}) if add else base
+    add = [r for r in extra if r.ext not in base.ext_team]
+    if not add:
+        return base
+    return replace(base, ext_team={**base.ext_team, **{r.ext: r.team for r in add}},
+                   since={r.ext: datetime.combine(r.joined, dtime(0), RIYADH) for r in add})
 
 
 def merge_rules(base: shifts.Rules, extra: Iterable[Row]) -> shifts.Rules:
@@ -124,7 +141,8 @@ def publish(redis, extra: Iterable[Row]) -> None:
 
 def parse_live(raw, base: TeamConfig) -> TeamConfig | None:
     """The Redis value -> base + the added extensions; None = missing or not usable (keep the last good list).
-    Only adds plain extension numbers to teams the file knows: a bad value can never open the board to other calls."""
+    Only adds plain extension numbers to teams the file knows; it can never switch the board to "every call".
+    Whoever can write this Redis key can add extensions: Redis is reachable by our own servers only."""
     if raw is None:
         return None
     try:

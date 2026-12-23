@@ -21,7 +21,7 @@ from ..config import RIYADH
 from ..db.models import Agent, Call, CallLeg, IngestState, Queue, ReconcileRun
 from ..pbx.base import PbxAdapter, PbxError, PbxUnavailable
 from ..pbx.yeastar import safe_recording_name
-from .classify import FORWARD_TEAM, TeamConfig, classify, is_forward_call, is_team_call, leg_kind, to_number
+from .classify import FORWARD_TEAM, TeamConfig, classify, is_forward_call, is_team_call, leg_kind, team_for, to_number
 
 log = logging.getLogger(__name__)
 CURSOR_KEY = "last_cdr_id"
@@ -78,12 +78,13 @@ def ingest_rows(session: Session, rows: Iterable[dict], team: TeamConfig, watch:
         old = {leg.id: leg.raw for leg in session.scalars(select(CallLeg).where(CallLeg.uid == uid))}
         legs = {**old, **new_legs}
         forward_call = False
-        if not is_team_call(legs.values(), team):
+        own = team_for(legs.values(), team)
+        if not is_team_call(legs.values(), own):
             if not (watch and is_forward_call(legs.values(), watch)):
                 res.skipped_calls += 1
                 continue
             forward_call = True
-        f = classify(list(legs.values()), team)
+        f = classify(list(legs.values()), own)
         fields = {k: v for k, v in vars(f).items()}
         if forward_call:
             fields["team"] = FORWARD_TEAM
@@ -234,7 +235,7 @@ def reconcile_day(session: Session, pbx: PbxAdapter, team: TeamConfig, audio_dir
     by_uid: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
         by_uid[r["uid"]].append(r)
-    team_uids = {u for u, legs in by_uid.items() if is_team_call(legs, team)}
+    team_uids = {u for u, legs in by_uid.items() if is_team_call(legs, team_for(legs, team))}
     team_leg_ids = {int(r["id"]) for u in team_uids for r in by_uid[u]}
 
     def missing_legs() -> int:

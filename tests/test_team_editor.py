@@ -1,6 +1,8 @@
 """The admin adds an employee extension on the web page (spec 2026-12-23-team-editor)."""
 import asyncio
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
@@ -10,12 +12,13 @@ from sqlalchemy import select, text
 import test_live_board as lb
 import test_service as ts
 from callsight import agent_score, followups as fu, kpi, roster, shifts
+from callsight.api import auth
 from callsight.api.main import ApiConfig, create_app
 from callsight.config import RIYADH, load_teams, ROOT
-from callsight.db.models import (AdminLog, Agent, AppUser, Call, CallFollowup, CallLeg, ForwardPerson, Queue,
+from callsight.db.models import (AdminLog, Agent, AppUser, Call, CallFollowup, ForwardPerson, Queue,
                                  TeamExtension)
 from callsight.ingest import service
-from callsight.ingest.classify import TeamConfig
+from callsight.ingest.classify import TeamConfig, to_number
 from callsight.live.events import CallState, Member
 from callsight.live.state import LiveState
 from fastapi.testclient import TestClient
@@ -142,7 +145,11 @@ def test_undo_only_on_the_same_day_without_login_or_forms(web):
     web.c.patch(f"/api/admin/users/{uid}", json={"active": False})
     assert undo() == 409                                   # a disabled login still holds the extension
     with web.S() as s:
-        s.get(AppUser, uid).ext = None
+        assert s.get(AppUser, uid).ext == "604"
+    r = web.c.patch(f"/api/admin/users/{uid}", json={"clear_ext": True})      # a stopped login may let go of it
+    assert r.status_code == 200 and r.json()["ext"] is None
+    assert web.c.patch(f"/api/admin/users/{uid}", json={"active": True}).status_code == 422     # not without one
+    with web.S() as s:
         s.add(CallFollowup(call_id=web.ids["own"], owner_ext="604", filled_by=uid, no_followup=True,
                            first_filled_at=datetime.now(RIYADH), updated_at=datetime.now(RIYADH), updated_by=uid))
         s.commit()
@@ -159,6 +166,92 @@ def test_undo_only_on_the_same_day_without_login_or_forms(web):
     with web.S() as s:
         assert not s.get(Agent, "604").in_team
     assert "604" in [p["ext"] for p in web.c.get("/api/admin/team").json()["phones"]]
+
+
+def _day_rows():
+    now, midnight = datetime.now(RIYADH), datetime.combine(riyadh_today(), datetime.min.time(), RIYADH)
+    base = next(r for r in ts.ALL_ROWS if ts.leg_kind(r) == "extension" and r.get("record_file"))
+
+    def row(i, uid, when, ext):
+        r = json.loads(json.dumps(base).replace(f"<{to_number(base)}>", f"<{ext}>"))
+        return {**r, "id": i, "uid": uid, "timestamp": int(when.timestamp()), "call_from_number": "0501112233",
+                "call_to_number": ext, "record_file": f"{uid}.wav"}
+    just_after = min(now, midnight + timedelta(seconds=1))
+    return [row(900001, "Y604", midnight - timedelta(minutes=5), "604"), row(900002, "T604", just_after, "604"),
+            row(900003, "Y119", midnight - timedelta(minutes=5), "119")]
+
+
+def test_only_todays_calls_of_a_new_extension_are_loaded_and_undo_lets_them_go(web):
+    web.c.post("/api/admin/team", json=BODY)
+    team, pbx = roster.merge_teams(TEAM, roster.rows()), ts.FakePbx(_day_rows())
+    with web.S() as s:
+        service.set_cursor(s, [{"id": 900100}])                       # the ingest already passed them
+        s.commit()
+        service.run_load_day(s, pbx, team, riyadh_today())
+        assert service.get_cursor(s) == 900100
+        service.run_ingest(s, pbx, team)                              # re-reads the last 300 rows
+        got = set(s.scalars(select(Call.uid).where(Call.uid.in_(("Y604", "T604", "Y119")))))
+        assert got == {"T604", "Y119"}
+        c = s.scalars(select(Call).where(Call.uid == "T604")).one()
+        assert (c.team, c.agent_ext, c.recording_status) == ("customer_service", "604", "pending")
+        kept = {x.id: x.team for x in s.scalars(select(Call).where(Call.uid != "T604"))}
+    assert web.c.delete("/api/admin/team/604").status_code == 200 and web.jobs[-1][0] == "publish"
+    with web.S() as s:
+        c = s.scalars(select(Call).where(Call.uid == "T604")).one()
+        assert (c.team, c.recording_status) == (None, "none")
+        assert {x.id: x.team for x in s.scalars(select(Call).where(Call.uid != "T604"))} == kept
+    web.c.post("/api/admin/team", json=BODY)                          # added again: the call is back
+    with web.S() as s:
+        service.run_load_day(s, pbx, roster.merge_teams(TEAM, roster.rows()), riyadh_today())
+        c = s.scalars(select(Call).where(Call.uid == "T604")).one()
+        assert (c.team, c.recording_status) == ("customer_service", "pending")
+
+
+def test_buttons_say_when_they_must_wait_or_the_queue_is_down(web, tmp_path):
+    web.c.post("/api/admin/team", json=BODY)
+
+    def app(job):
+        c = TestClient(create_app(web.S, ApiConfig(secret=SECRET, audio_dir=tmp_path, teams=lambda: TEAM, team_job=job)))
+        login(c, "root")
+        return c
+
+    def down(*a):
+        raise ConnectionError
+    assert app(lambda *a: False).post("/api/admin/team/refresh").status_code == 429
+    c = app(down)
+    assert c.post("/api/admin/team/604/load").status_code == 503
+    assert c.post("/api/admin/team", json={**BODY, "ext": "605"}).json() == {"ext": "605", "loading": False}   # saved
+
+
+def test_command_line_follows_the_same_login_rule(web):
+    with web.S() as s:
+        assert auth.agent_ext_holder(s, "agent", "114", "x") == "boss"
+        assert auth.agent_ext_holder(s, "agent", "114", "boss") is None
+        assert auth.agent_ext_holder(s, "supervisor", "119", "x") is None
+
+
+def test_waiting_readers_use_one_read(monkeypatch):
+    reads = []
+
+    def slow():
+        reads.append(1)
+        time.sleep(0.1)
+        return ()
+    monkeypatch.setattr(roster, "source", slow)
+    with ThreadPoolExecutor(20) as ex:
+        list(ex.map(lambda _: roster.rows(), range(20)))
+    assert len(reads) == 1
+
+
+def test_a_kpi_report_reads_the_table_once(web, monkeypatch):
+    reads, src = [], roster.source
+    web.c.post("/api/admin/team", json=BODY)
+    monkeypatch.setattr(roster, "source", lambda: reads.append(1) or src())
+    roster.clear()
+    with web.S() as s:
+        r = kpi.report(s, kpi.period_for("week", riyadh_today()), roster.merge_teams(TEAM, roster.rows()),
+                       with_agent_score=True)
+    assert "604" in [a["ext"] for a in r["agents"]] and len(reads) == 1
 
 
 def test_after_sales_needs_no_hours(web):
@@ -235,21 +328,6 @@ def test_database_error_is_raised(monkeypatch):
 
 
 # ---------- worker ----------
-
-def test_load_day_takes_today_only_and_keeps_the_cursor(web):
-    asked = []
-
-    class Pbx(ts.FakePbx):
-        def fetch_cdr_between(self, start, end):
-            asked.append((start, end))
-            return self.rows
-    rows = [r for r in ts.ALL_ROWS if r]
-    with web.S() as s:
-        before = service.get_cursor(s)
-        r = service.run_load_day(s, Pbx(rows), ts.TEAM, riyadh_today())
-        assert r.calls and service.get_cursor(s) == before
-    assert asked[0][0] == datetime.combine(riyadh_today(), datetime.min.time(), RIYADH)
-
 
 def test_refresh_reads_the_team_after_the_phone_system(web):
     seen = {"added": False}

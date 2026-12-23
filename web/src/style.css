@@ -487,3 +487,4 @@ span.chip.rule-word { border: 1px solid var(--line); }
 .pick-row.hi { background: var(--bg); }
 .pick-row.on { color: var(--accent); font-weight: 600; }
 .pick-empty { padding: 6px 12px; }
+.days label { margin-inline-end: 14px; white-space: nowrap; }

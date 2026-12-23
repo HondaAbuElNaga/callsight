@@ -37,7 +37,7 @@ export function UsersPage({ me, onBack, onLogout, onExpired }: Props) {
 
   const run = async (f: () => Promise<unknown>) => {
     setError("");
-    try { await f(); reload(); } catch (e) { fail(e); }
+    try { await f(); reload(); return true; } catch (e) { fail(e); return false; }
   };
   const create = () => run(async () => {
     const u = await api.createUser(name.trim(), role, ext.trim() || null);
@@ -109,10 +109,10 @@ export function UsersPage({ me, onBack, onLogout, onExpired }: Props) {
                       : <form onSubmit={(e) => { e.preventDefault(); saveMove(u); }}>
                         {u.role === "agent"
                           ? <select aria-label="التحويلة الجديدة" value={move.ext} onChange={(e) => setMove({ id: u.id, ext: e.target.value })}>
-                            <option value="">اختر التحويلة</option>{free.map(extOption)}</select>
+                            <option value="">{u.active ? "اختر التحويلة" : "بدون تحويلة"}</option>{free.map(extOption)}</select>
                           : <input aria-label="التحويلة الجديدة" dir="ltr" inputMode="numeric" pattern="[0-9]{1,6}" title="أرقام فقط، أو فارغة للحذف" value={move.ext} maxLength={6}
                             onChange={(e) => setMove({ id: u.id, ext: e.target.value })} />}
-                        <button className="link" disabled={u.role === "agent" && !move.ext}>حفظ</button>
+                        <button className="link" disabled={u.role === "agent" && u.active && !move.ext}>حفظ</button>
                         <button type="button" className="link" onClick={() => setMove(null)}>إلغاء</button>
                       </form>}
                   </> : <span className="muted small">{u.role === "admin" ? "من سطر الأوامر" : ""}</span>}</td>
@@ -139,7 +139,7 @@ export function UsersPage({ me, onBack, onLogout, onExpired }: Props) {
         <p className="muted small">لا يُحذف المستخدم نهائيًا: الإيقاف يمنع الدخول ويُنهي جلساته، ويبقى سجله.</p>
       </section>
 
-      {team && <TeamPanel team={team} run={run} />}
+      {team && <TeamPanel team={team} run={run} error={error} />}
 
       <section className="panel">
         <h2>المتابعة ومعاودة الاتصال</h2>

@@ -138,7 +138,8 @@ def register(app: FastAPI, *, DB, Admin, cfg) -> None:
         ext = None if body.clear_ext else (body.ext if body.ext is not None else u.ext)
         changed = []
         if role != u.role or ext != u.ext:
-            check_ext(s, role, ext, u.id)
+            if not (role == u.role == "agent" and ext is None and not u.active):   # a stopped login may let go of
+                check_ext(s, role, ext, u.id)                                      # its extension (undo a wrong add)
             changed.append(f"role={role} ext={ext or '-'}")
             u.role, u.ext = role, ext
         if body.active is not None and body.active != u.active:

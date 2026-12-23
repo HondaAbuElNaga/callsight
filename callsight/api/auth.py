@@ -159,6 +159,14 @@ def _check_agent_ext(role: str, ext: str | None, team_exts: Collection[str] | No
         raise ValueError(f"extension {ext!r} is not a team extension: add it first on the admin page (تحويلات الفريق)")
 
 
+def agent_ext_holder(session: Session, role: str, ext: str | None, username: str) -> str | None:
+    """The active login (any role) that already uses the extension an agent login wants."""
+    if role != "agent" or not ext:
+        return None
+    return session.scalar(select(AppUser.username).where(AppUser.active.is_(True), AppUser.ext == ext,
+                                                         AppUser.username != username.strip().lower()).limit(1))
+
+
 def create_user(session: Session, username: str, password: str, role: str, ext: str | None = None,
                 team_exts: Collection[str] | None = None) -> AppUser:
     username = username.strip().lower()

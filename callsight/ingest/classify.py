@@ -6,7 +6,7 @@ See specs/2026-11-12-call-ingest/spec.md, requirement 4 (status rules).
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
@@ -25,6 +25,8 @@ class TeamConfig:
     """Which extensions / queues belong to the team, and their team name."""
     ext_team: dict[str, str] = field(default_factory=dict)    # "119" -> "customer_service"
     queue_team: dict[str, str] = field(default_factory=dict)  # "6401" -> "customer_service"
+    # extensions added on the admin page: a call that started before this moment is not the team's because of them
+    since: dict[str, datetime] = field(default_factory=dict)
 
     def team_of(self, number: str | None) -> str | None:
         if not number:
@@ -88,6 +90,16 @@ def from_ext(row: dict) -> str | None:
     """Caller extension, if the call came from an internal extension."""
     num = (row.get("call_from_number") or "").strip()
     return num if _SHORT_NUM.match(num) else None
+
+
+def team_for(legs: Iterable[dict], team: TeamConfig) -> TeamConfig:
+    """The team list for one call: without the extensions that were added after it started (the ingest re-reads recent
+    rows and the nightly check re-reads yesterday, so older calls of a new extension do pass by)."""
+    if not team.since:
+        return team
+    start = min((int(r.get("timestamp") or 0) for r in legs), default=0)
+    late = {e for e, t in team.since.items() if start < t.timestamp()}
+    return replace(team, ext_team={e: t for e, t in team.ext_team.items() if e not in late}) if late else team
 
 
 def is_team_call(legs: Iterable[dict], team: TeamConfig) -> bool:

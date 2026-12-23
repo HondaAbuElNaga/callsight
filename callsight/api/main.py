@@ -69,7 +69,7 @@ class ApiConfig:
     # ask the supervisor (user 2026-11-28): the agent's question goes to the active supervisor/admin with this ext
     ask_ext: str = "114"
     # team extensions (spec 2026-12-23-team-editor): teams.yaml alone (None = same as `teams`), and a worker job:
-    # team_job("sync" | "load", day, again) -> False when the same job was asked for less than 2 minutes ago
+    # team_job("sync" | "load" | "publish", day, again) -> False when the same job was asked for less than 2 minutes ago
     file_teams: Callable[[], TeamConfig] | None = None
     team_job: Callable[[str, date | None, bool], bool] | None = None
 
@@ -702,11 +702,13 @@ def _send_forward() -> None:
 def _team_job(kind: str, day: date | None, again: bool) -> bool:
     """again = a button press: at most one per 2 minutes. The first load after an add is always sent."""
     from ..app import redis_client
-    from ..jobs import LOAD_DAY_TASK, SYNC_AGENTS_TASK, celery
+    from ..jobs import LOAD_DAY_TASK, PUBLISH_TEAM_TASK, SYNC_AGENTS_TASK, celery
     if again and not redis_client().set(f"team:job:{kind}", "1", nx=True, ex=120):
         return False
     if kind == "sync":
         celery.send_task(SYNC_AGENTS_TASK, queue="ingest", expires=600)
+    elif kind == "publish":
+        celery.send_task(PUBLISH_TEAM_TASK, queue="ingest")
     else:
         celery.send_task(LOAD_DAY_TASK, args=[day.isoformat()], queue="ingest")
     return True

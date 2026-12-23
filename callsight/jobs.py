@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 ANALYZE_TASK, NLP_QUEUE = "callsight.analysis.tasks.analyze_call", "nlp"   # = analysis.queueing (no import cycle)
 FORWARD_TASK = "callsight.jobs.forward_send"
 SYNC_AGENTS_TASK, LOAD_DAY_TASK = "callsight.jobs.sync_agents", "callsight.jobs.load_team_day"
+PUBLISH_TEAM_TASK = "callsight.jobs.publish_team"
 logging.getLogger("httpx").setLevel(logging.WARNING)   # request URLs contain the access token
 
 celery = Celery("callsight", broker=wiring.settings().redis_url)
@@ -208,6 +209,13 @@ def publish_live_team() -> None:
         roster.publish(redis_client(), extra)
     except Exception as exc:  # noqa: BLE001 - the board keeps its last list; the next run writes it again
         log.warning("live team list not published (%s)", type(exc).__name__)
+
+
+@celery.task
+def publish_team() -> None:
+    """An add was undone: the live board drops the extension without waiting for the next ingest."""
+    roster.clear()
+    publish_live_team()
 
 
 @celery.task

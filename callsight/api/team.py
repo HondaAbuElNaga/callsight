@@ -16,9 +16,10 @@ from sqlalchemy.orm import Session
 from .. import roster, shifts
 from ..agent_score import TEAM as HOURS_TEAM          # customer_service: the only team whose KPI % uses work hours
 from ..config import RIYADH
-from ..db.models import (Agent, AppUser, Call, CallFollowup, CallFollowupNote, ForwardPerson, JobRun, Queue,
+from ..db.models import (Agent, AppUser, Call, CallFollowup, CallFollowupNote, CallLeg, ForwardPerson, JobRun, Queue,
                          TeamExtension)
-from ..ingest.classify import TeamConfig
+from ..ingest.classify import TeamConfig, is_team_call
+from ..ingest.service import day_bounds
 
 log_ = logging.getLogger(__name__)
 EXT = re.compile(r"[0-9]{1,6}")
@@ -109,6 +110,23 @@ def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
             raise HTTPException(404, f"التحويلة {ext} ليست مضافة من هذه الصفحة")
         return r
 
+    def let_go(s: Session, r: TeamExtension) -> int:
+        """Today's calls that were saved only because of this extension: out of the team's numbers, and recordings
+        not downloaded yet are not downloaded (so not transcribed). What was downloaded stays until an admin
+        deletes it. A new add of the extension brings them back (ingest_rows sets team and recording again)."""
+        without = team_now(s, cfg)
+        without = TeamConfig({e: t for e, t in without.ext_team.items() if e != r.ext}, without.queue_team)
+        ids = select(CallLeg.call_id).where(or_(CallLeg.to_number == r.ext, CallLeg.from_number == r.ext))
+        n = 0
+        for c in s.scalars(select(Call).where(Call.id.in_(ids), Call.start_time >= day_bounds(r.joined)[0],
+                                              Call.team.in_(set(without.ext_team.values()))).with_for_update()):
+            if is_team_call(s.scalars(select(CallLeg.raw).where(CallLeg.call_id == c.id)).all(), without):
+                continue
+            c.team, n = None, n + 1
+            if c.recording_status in ("pending", "error"):
+                c.recording_status = "none"
+        return n
+
     def free_phones(s: Session, taken: TeamConfig) -> list[Agent]:
         """Phone-system extensions that may join a team."""
         bad = (set(taken.ext_team) | set(taken.queue_team) | set(s.scalars(select(Queue.number)))
@@ -160,7 +178,8 @@ def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
             raise HTTPException(422, f"التحويلة {ext} غير موجودة في السنترال. حدّث القائمة ثم أعد المحاولة.")
         staff = s.scalars(select(AppUser).where(AppUser.ext == ext, AppUser.role != "agent")).first()
         if staff is not None:
-            raise HTTPException(409, f"التحويلة {ext} مسجلة على حساب المشرف {staff.username}. غيّر تحويلته أولًا.")
+            raise HTTPException(409, f"التحويلة {ext} مسجلة على حساب {staff.username}. غيّر تحويلته أولًا"
+                                     + (" (حساب المدير من سطر الأوامر)." if staff.role == "admin" else "."))
         hours = check_hours(body.hours) if body.team == HOURS_TEAM else None
         day = today()
         s.add(TeamExtension(ext=ext, team=body.team, joined=day, hours=hours, added_by=user.id))
@@ -194,7 +213,7 @@ def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
             raise HTTPException(409, "يمكن التراجع في يوم الإضافة فقط. لإيقاف موظف أوقف حسابه من «المستخدمون».")
         login = s.scalars(select(AppUser).where(AppUser.ext == ext)).first()
         if login is not None:
-            raise HTTPException(409, f"التحويلة {ext} مستخدمة في حساب {login.username}. غيّر تحويلته أولًا.")
+            raise HTTPException(409, f"التحويلة {ext} مستخدمة في حساب {login.username}. أوقف الحساب واحذف تحويلته أولًا.")
         worked = s.scalar(select(Call.id).outerjoin(CallFollowup, CallFollowup.call_id == Call.id)
                           .outerjoin(CallFollowupNote, CallFollowupNote.call_id == Call.id)
                           .where(or_(CallFollowup.owner_ext == ext,
@@ -204,10 +223,12 @@ def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
         agent = s.get(Agent, ext)
         if agent is not None:
             agent.team, agent.in_team = None, False
-        log(s, user, "team_undo", f"{ext} {r.team}")
+        n = let_go(s, r)
+        log(s, user, "team_undo", f"{ext} {r.team} calls:{n}")
         s.delete(r)
         s.commit()
         roster.clear()
+        send("publish")
         return {"ok": True}
 
     @app.post("/api/admin/team/refresh")

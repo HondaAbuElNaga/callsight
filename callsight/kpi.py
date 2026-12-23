@@ -110,7 +110,7 @@ def _scope(teams: TeamConfig, team: str | None, agent: str | None) -> tuple[list
         raise ValueError(f"unknown team {team!r}")
     if agent is not None:
         if agent not in teams.ext_team:
-            raise ValueError(f"extension {agent!r} is not in teams.yaml")
+            raise ValueError(f"extension {agent!r} is not a team extension")
         if team is not None and teams.ext_team[agent] != team:
             raise ValueError(f"extension {agent!r} is not in team {team!r}")
         return [teams.ext_team[agent]], [agent]

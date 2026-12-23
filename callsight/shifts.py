@@ -53,7 +53,7 @@ def parse_shift(ext, v: dict) -> Shift:
     sh = Shift(_t(v["start"]), _t(v["day_end"]), _t(v["missed_until"]), _t(v["form_due"]),
                _weekdays(v.get("days_off")))
     if not (sh.start < sh.day_end <= sh.missed_until and sh.start < sh.form_due):
-        raise ValueError(f"shifts.yaml: extension {ext}: times out of order")
+        raise ValueError(f"work hours of extension {ext}: times out of order")
     return sh
 
 

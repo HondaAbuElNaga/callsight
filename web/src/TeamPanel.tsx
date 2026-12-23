@@ -12,42 +12,53 @@ const TIMES: [keyof Omit<TeamHours, "days_off">, string][] = [["start", "بدا�
   ["missed_until", "آخر وقت لاحتساب الفائتة"], ["form_due", "آخر موعد للنماذج"]];
 const EMPTY: TeamHours = { start: "", day_end: "", missed_until: "", form_due: "", days_off: [] };
 
-interface Props { team: TeamPage; run: (f: () => Promise<unknown>) => Promise<void> }
+interface Props { team: TeamPage; run: (f: () => Promise<unknown>) => Promise<boolean>; error: string }
 
-export function TeamPanel({ team, run }: Props) {
+export function TeamPanel({ team, run, error }: Props) {
   const [ext, setExt] = useState("");
   const [name, setName] = useState(team.hours_team);
   const [hours, setHours] = useState<TeamHours>(EMPTY);
   const [edit, setEdit] = useState<{ ext: string; hours: TeamHours } | null>(null);
   const [note, setNote] = useState("");
+  const [failed, setFailed] = useState(false);   // the last action here was refused: show why here, not only at the page top
   // the chosen extension can leave the list after a refresh
   useEffect(() => { if (ext && !team.phones.some((p) => p.ext === ext)) setExt(""); }, [team, ext]);
 
   const label = (t: string) => TEAM_LABEL[t] ?? t;
   const full = (h: TeamHours) => TIMES.every(([k]) => h[k]);
   const needHours = name === team.hours_team;
-  const say = (f: () => Promise<string>) => { setNote(""); return run(async () => setNote(await f())); };
+  const say = async (f: () => Promise<string>) => {
+    setNote("");
+    setFailed(false);
+    setFailed(!(await run(async () => setNote(await f()))));
+  };
+  const message = failed && error ? <div className="error" role="alert">{error}</div>
+    : note ? <p className="muted" role="status">{note}</p> : null;
 
-  const add = () => say(async () => {
+  const add = () => {
+    const who = team.phones.find((p) => p.ext === ext)?.name;
+    if (!window.confirm(`إضافة التحويلة ${ext}${who ? ` (${who})` : ""} إلى ${label(name)}؟ ستُحفظ مكالماتها وتسجيلاتها من اليوم ويراها المشرفون.`)) return;
+    say(async () => {
     const r = await api.addTeamExt(ext, name, needHours ? hours : null);
     setExt(""); setHours(EMPTY);
     return `أُضيفت التحويلة ${r.ext}. ` + (r.loading ? "يجري تحميل مكالمات اليوم. " : "تعذر بدء تحميل مكالمات اليوم؛ اضغط «تحميل مكالمات اليوم». ")
       + "الخطوة التالية: أنشئ حساب الموظف من «مستخدم جديد».";
-  });
+    });
+  };
   const saveHours = () => edit && say(async () => {
     await api.saveTeamHours(edit.ext, edit.hours);
     setEdit(null);
     return `حُفظت مواعيد ${edit.ext}.`;
   });
   const undo = (r: TeamRow) => {
-    if (!window.confirm(`التراجع عن إضافة التحويلة ${r.ext}؟ المكالمات التي حُمّلت تبقى في السجل.`)) return;
+    if (!window.confirm(`التراجع عن إضافة التحويلة ${r.ext}؟ مكالماته تخرج من أرقام الفريق ولا تُحمَّل تسجيلات جديدة، وما حُمّل يبقى في السجل حتى تحذفه.`)) return;
     say(async () => { await api.undoTeamExt(r.ext); return `أُلغيت إضافة ${r.ext}.`; });
   };
 
   return (
     <section className="panel">
       <h2>تحويلات الفريق</h2>
-      {note && <p className="muted" role="status">{note}</p>}
+      {message}
       <div className="table-wrap"><table>
         <thead><tr><th>التحويلة</th><th>الاسم</th><th>الفريق</th><th>من يوم</th><th>المواعيد</th><th>الراحة</th><th></th></tr></thead>
         <tbody>{team.rows.map((r) => (
@@ -104,11 +115,12 @@ export function TeamPanel({ team, run }: Props) {
         </> : <p className="muted small">بلا مواعيد: النماذج حتى 21:30 كل يوم، ولا تظهر له نسبة الأداء (مثل 116).</p>}
         <p className="muted small">يبدأ الاحتساب من الساعة 00:00 اليوم. المكالمات الأقدم لا يُطلب لها نموذج.</p>
         <div className="filter-actions"><button className="primary" disabled={!ext || (needHours && !full(hours))}>إضافة إلى الفريق</button></div>
+        {failed && message}
       </form>
       <p className="muted small">
         لا تجد التحويلة؟ أضفها في السنترال أولًا ثم{" "}
         <button className="link" onClick={() => say(async () => { await api.refreshPhones(); return "طُلب تحديث القائمة. أعد فتح الصفحة بعد دقيقة."; })}>حدّث القائمة من السنترال</button>
-        {" "}(آخر تحديث: {team.synced_at ? formatDateTime(team.synced_at) : "–"}؛ آخر تحميل مكالمات: {team.loaded_at ? formatDateTime(team.loaded_at) : "–"}).
+        {" "}(آخر تحديث: {team.synced_at ? formatDateTime(team.synced_at) : "–"}؛ آخر تحميل لمكالمات يوم الإضافة: {team.loaded_at ? formatDateTime(team.loaded_at) : "–"}).
         تحويلات مشرفي الفروع وحسابات المشرفين لا تظهر هنا.
       </p>
     </section>
@@ -124,7 +136,7 @@ function HoursFields({ value, onChange }: { value: TeamHours; onChange: (h: Team
         <label key={k}>{text} <input type="time" value={value[k]} onChange={(e) => onChange({ ...value, [k]: e.target.value })} /></label>
       ))}
     </div>
-    <p className="small">أيام راحته (الجمعة إجازة للجميع):{" "}
+    <p className="small days">أيام راحته (الجمعة إجازة للجميع):{" "}
       {DAYS.filter(([d]) => d !== "friday").map(([d, text]) => (
         <label key={d}><input type="checkbox" checked={value.days_off.includes(d)} onChange={() => toggle(d)} /> {text}{" "}</label>
       ))}

@@ -54,7 +54,7 @@ def _range(days: list[date]) -> tuple[datetime, datetime]:
 
 def fetch(s: Session, pbx, team, days: list[date], cfg: AsrConfig) -> dict[str, int]:
     """Store the team calls of the days (one PBX walk) and mark their old recordings `held`. -> team calls per day."""
-    from ..ingest.classify import is_team_call
+    from ..ingest.classify import is_team_call, team_for
     from ..ingest.service import ingest_rows
     lo, hi = _range(days)
     want = set(days)
@@ -63,7 +63,7 @@ def fetch(s: Session, pbx, team, days: list[date], cfg: AsrConfig) -> dict[str, 
     by_uid: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
         by_uid[r["uid"]].append(r)
-    team_uids = [u for u, legs in by_uid.items() if is_team_call(legs, team)]
+    team_uids = [u for u, legs in by_uid.items() if is_team_call(legs, team_for(legs, team))]
     if team_uids:
         ingest_rows(s, [r for u in team_uids for r in by_uid[u]], team)
         s.commit()
