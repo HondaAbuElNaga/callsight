@@ -60,7 +60,7 @@ Yeastar portal.
 
 ## 5. New agents, teams and accounts
 
-1. Add the extension (and queue) in `config/teams.yaml`; it is re-read automatically.
+1. One new employee: use the admin page, panel «تحويلات الفريق» (no deploy). A new queue or team: `config/teams.yaml`.
 2. `docker compose run --rm worker python -m callsight backfill --days 7` to load its recent calls.
 3. Web login for the agent (sees only their own answered/made calls and own KPIs):
    `docker compose run --rm worker python -m callsight create-user NAME --role agent --ext 104 --generate`

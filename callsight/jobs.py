@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import functools
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from functools import lru_cache
 
 from celery import Celery
@@ -11,6 +11,7 @@ from celery.schedules import crontab
 from celery.signals import beat_init, worker_ready
 
 from . import app as wiring
+from . import roster
 from .asr import queueing
 from .config import RIYADH
 from .ingest import service
@@ -18,6 +19,7 @@ from .ingest import service
 log = logging.getLogger(__name__)
 ANALYZE_TASK, NLP_QUEUE = "callsight.analysis.tasks.analyze_call", "nlp"   # = analysis.queueing (no import cycle)
 FORWARD_TASK = "callsight.jobs.forward_send"
+SYNC_AGENTS_TASK, LOAD_DAY_TASK = "callsight.jobs.sync_agents", "callsight.jobs.load_team_day"
 logging.getLogger("httpx").setLevel(logging.WARNING)   # request URLs contain the access token
 
 celery = Celery("callsight", broker=wiring.settings().redis_url)
@@ -100,6 +102,7 @@ def tracked(job: str):
 @celery.task
 @tracked("ingest")
 def ingest_new() -> dict:
+    publish_live_team()            # before the PBX: a phone-system outage must not hold the live board's list back
     with wiring.session_factory()() as s:
         r = service.run_ingest(s, wiring.pbx(), wiring.teams())
     log.info("ingest: %s", r)
@@ -191,8 +194,35 @@ def _reconcile() -> dict:
 @tracked("sync_agents")
 def sync_agents() -> dict:
     with wiring.session_factory()() as s:
-        n_ext, n_q = service.sync_agents(s, wiring.pbx(), wiring.teams())
+        def team_now():                  # under the lock, on this transaction: never undoes an add made meanwhile
+            roster.lock(s)
+            return roster.merge_teams(wiring.file_teams(), roster.read(s))
+        n_ext, n_q = service.sync_agents(s, wiring.pbx(), team_now)
     return {"extensions": n_ext, "queues": n_q}
+
+
+def publish_live_team() -> None:
+    """The extensions added on the admin page -> Redis, for the `live` service (it has no database)."""
+    extra = roster.rows()
+    try:
+        roster.publish(redis_client(), extra)
+    except Exception as exc:  # noqa: BLE001 - the board keeps its last list; the next run writes it again
+        log.warning("live team list not published (%s)", type(exc).__name__)
+
+
+@celery.task
+@tracked("load_team_day")
+def load_team_day(day: str) -> dict:
+    """An extension was added on the admin page: load its calls from 00:00 of that day (the ingest already passed
+    them). Runs on the ingest queue, so never at the same time as an ingest."""
+    roster.clear()
+    publish_live_team()
+    with wiring.session_factory()() as s:
+        r = service.run_load_day(s, wiring.pbx(), wiring.teams(), date.fromisoformat(day))
+    log.info("load_team_day: %s", r)
+    if r.calls:
+        fetch_recordings.delay()
+    return vars(r)
 
 
 # ---------- part 4: forward to a branch supervisor (customer-service system) ----------

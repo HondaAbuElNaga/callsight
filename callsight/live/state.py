@@ -73,6 +73,16 @@ class LiveState:
         return self.team is None or (m.ext is not None and m.ext in self.team.ext_team) \
             or (m.queue is not None and m.queue in self.team.queue_team)
 
+    def set_team(self, team: TeamConfig) -> list[dict]:
+        """A new team list (an extension was added on the admin page): calls it already has show at once."""
+        self.team = team
+        out = []
+        for c in self.calls.values():
+            if not c.team and any(self._touches_team(m) for m in c.members.values()):
+                c.team = True
+                out.append({"op": "upsert", "call": self._out(c)})
+        return out
+
     def reset(self) -> list[dict]:
         self.calls.clear()
         return [{"op": "reset"}]

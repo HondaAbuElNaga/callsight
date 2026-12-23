@@ -771,6 +771,18 @@ class AdminLog(Base):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class TeamExtension(Base):
+    """An employee extension the admin added on the web page (spec 2026-12-23-team-editor), on top of
+    config/teams.yaml + shifts.yaml. joined = first Riyadh day that counts; hours = a shifts.yaml `shifts` entry."""
+    __tablename__ = "team_extension"
+    ext: Mapped[str] = mapped_column(String(16), primary_key=True)
+    team: Mapped[str] = mapped_column(String(50))
+    joined: Mapped[date] = mapped_column(Date)
+    hours: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    added_by: Mapped[int | None] = mapped_column(ForeignKey("app_user.id"))
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class RuleList(Base):
     """A word list the admin edits on the rules page (spec 2026-11-17-rules-editor). Filled once from
     config/rules.yaml + config/topics.yaml; after that the DB wins. `items`: normalised phrases, or for `topics`

@@ -385,6 +385,15 @@ export interface AppUserRow {
   id: number; username: string; role: string; ext: string | null; active: boolean; locked: boolean;
   created_at: string | null;
 }
+// team extensions (spec 2026-12-23-team-editor)
+export interface TeamHours { start: string; day_end: string; missed_until: string; form_due: string; days_off: string[] }
+export interface TeamRow {
+  ext: string; name: string; team: string; page: boolean; joined: string | null; hours: TeamHours | null; today: boolean;
+}
+export interface TeamPage {
+  rows: TeamRow[]; phones: { ext: string; name: string }[]; teams: string[]; hours_team: string;
+  synced_at: string | null; loaded_at: string | null;
+}
 export interface ApiClientRow { id: number; name: string; prefix: string; active: boolean; created_at: string | null; last_used_at: string | null }
 export interface AdminLogRow { id: number; user: string; action: string; target: string; reason: string | null; at: string }
 // rules page (spec 2026-11-17-rules-editor)
@@ -433,7 +442,7 @@ async function send<T>(method: string, url: string, body?: unknown): Promise<T> 
       const d = await r.json();
       msg = typeof d.detail === "string" ? d.detail : "";
     } catch { /* not JSON */ }
-    throw new Refused(msg || `HTTP ${r.status}`);
+    throw new Refused(msg || (r.status === 422 ? "بيانات غير صحيحة. راجع الحقول ثم أعد المحاولة." : `HTTP ${r.status}`));
   }
   return r.json() as Promise<T>;
 }
@@ -562,6 +571,13 @@ export const api = {
   changeUser: (id: number, patch: { role?: string; ext?: string; clear_ext?: boolean; active?: boolean }) =>
     send<AppUserRow>("PATCH", `/api/admin/users/${id}`, patch),
   resetPassword: (id: number) => send<{ id: number; username: string; password: string }>("POST", `/api/admin/users/${id}/password`),
+  team: () => get<TeamPage>("/api/admin/team"),
+  addTeamExt: (ext: string, team: string, hours: TeamHours | null) =>
+    send<{ ext: string; loading: boolean }>("POST", "/api/admin/team", { ext, team, hours }),
+  saveTeamHours: (ext: string, hours: TeamHours) => send<{ ext: string }>("PUT", `/api/admin/team/${ext}/hours`, hours),
+  undoTeamExt: (ext: string) => send<{ ok: true }>("DELETE", `/api/admin/team/${ext}`),
+  loadTeamToday: (ext: string) => send<{ ok: true }>("POST", `/api/admin/team/${ext}/load`),
+  refreshPhones: () => send<{ ok: true }>("POST", "/api/admin/team/refresh"),
   settings: () => get<Settings>("/api/admin/settings"),
   saveSettings: (s: Settings) => send<Settings>("PUT", "/api/admin/settings", s),
   adminLog: () => get<AdminLogRow[]>("/api/admin/log"),

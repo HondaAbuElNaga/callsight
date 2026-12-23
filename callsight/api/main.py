@@ -68,6 +68,10 @@ class ApiConfig:
     rules_recheck: Callable[[int], None] | None = None
     # ask the supervisor (user 2026-11-28): the agent's question goes to the active supervisor/admin with this ext
     ask_ext: str = "114"
+    # team extensions (spec 2026-12-23-team-editor): teams.yaml alone (None = same as `teams`), and a worker job:
+    # team_job("sync" | "load", day, again) -> False when the same job was asked for less than 2 minutes ago
+    file_teams: Callable[[], TeamConfig] | None = None
+    team_job: Callable[[str, date | None, bool], bool] | None = None
 
 
 class LoginIn(BaseModel):
@@ -141,7 +145,7 @@ def create_app(session_factory: Callable[[], Session], cfg: ApiConfig) -> FastAP
     if len(cfg.secret) < 32 or cfg.secret.lower().startswith("change-me"):
         raise RuntimeError("APP_SECRET must be a random text of at least 32 characters (not the .env.example value)")
     from .. import shifts
-    shifts.rules()          # spec 2026-11-30-shifts: a bad config/shifts.yaml stops the start, not every page
+    shifts.file_rules()     # spec 2026-11-30-shifts: a bad config/shifts.yaml stops the start, not every page
     app = FastAPI(title="CallSight", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -258,12 +262,12 @@ def create_app(session_factory: Callable[[], Session], cfg: ApiConfig) -> FastAP
         scope = visible_scope(user)
         if scope.is_agent:                   # own KPIs only: no team view, no comparison with colleagues
             if not scope.agent_ext or scope.agent_ext not in teams.ext_team:
-                raise HTTPException(403, "your extension is not a team agent (teams.yaml)")
+                raise HTTPException(403, "your extension is not a team extension")
             team, agent = None, scope.agent_ext
         if team and team not in kpi.team_names(teams):
             raise HTTPException(422, "unknown team")
         if agent and (agent not in teams.ext_team or (team and teams.ext_team[agent] != team)):
-            raise HTTPException(422, "extension is not a team agent (teams.yaml)")
+            raise HTTPException(422, "extension is not a team extension")
         return KpiQuery(chosen, team or None, agent or None)
 
     Kpi = Annotated[KpiQuery, Depends(kpi_query)]
@@ -663,11 +667,11 @@ def create_app(session_factory: Callable[[], Session], cfg: ApiConfig) -> FastAP
 
 
 def _app_from_env() -> FastAPI:
-    from ..app import reports_dir, session_factory, settings, teams
+    from ..app import file_teams, reports_dir, session_factory, settings, teams
     secret = os.getenv("APP_SECRET", "")
     static = Path(os.getenv("WEB_DIST", str(Path(__file__).resolve().parents[2] / "web" / "dist")))
     return create_app(session_factory(), ApiConfig(
-        secret=secret, audio_dir=settings().audio_dir, static_dir=static, teams=teams, reports_dir=reports_dir(),
+        secret=secret, audio_dir=settings().audio_dir, static_dir=static, teams=teams, file_teams=file_teams, team_job=_team_job, reports_dir=reports_dir(),
         asr_model=os.getenv("ASR_MODEL", "whisper-large-v3").strip(),
         llm_model=os.getenv("LLM_MODEL", "qwen2.5:7b").strip(),
         cookie_secure=os.getenv("COOKIE_SECURE", "false").lower() in ("1", "true", "yes"),
@@ -693,6 +697,19 @@ def _training_lookup_from_env() -> Callable[[str], list[dict]] | None:
 def _send_forward() -> None:
     from ..jobs import FORWARD_TASK, celery
     celery.send_task(FORWARD_TASK, queue="ingest")
+
+
+def _team_job(kind: str, day: date | None, again: bool) -> bool:
+    """again = a button press: at most one per 2 minutes. The first load after an add is always sent."""
+    from ..app import redis_client
+    from ..jobs import LOAD_DAY_TASK, SYNC_AGENTS_TASK, celery
+    if again and not redis_client().set(f"team:job:{kind}", "1", nx=True, ex=120):
+        return False
+    if kind == "sync":
+        celery.send_task(SYNC_AGENTS_TASK, queue="ingest", expires=600)
+    else:
+        celery.send_task(LOAD_DAY_TASK, args=[day.isoformat()], queue="ingest")
+    return True
 
 
 def _send_rules_recheck(days: int) -> None:

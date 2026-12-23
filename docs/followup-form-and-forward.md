@@ -30,7 +30,7 @@ A call needs the form only when **all** of these are true (`followups.py:143`, `
 
 - Inbound call (العميل اتصل بنا)
 - Answered
-- The agent's extension is in a team (`config/teams.yaml`)
+- The agent's extension is in a team (`config/teams.yaml` or added on the admin page)
 - Talk time **more than 20 seconds**
 - After the start date set on the settings page
 - Its content was not deleted

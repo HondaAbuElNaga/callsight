@@ -149,13 +149,14 @@ def user_from_api_key(session: Session, key: str | None, act_as: str | None,
 # ---------- account management (CLI) ----------
 
 def _check_agent_ext(role: str, ext: str | None, team_exts: Collection[str] | None) -> None:
-    """An agent account must name its own extension, and it must be a team extension in teams.yaml."""
+    """An agent account must name its own extension, and it must be a team extension (config/teams.yaml or
+    added on the admin page)."""
     if role != "agent":
         return
     if not ext:
         raise ValueError("an agent account needs --ext (the agent's own extension)")
     if team_exts is None or ext not in team_exts:
-        raise ValueError(f"extension {ext!r} is not a team extension in teams.yaml")
+        raise ValueError(f"extension {ext!r} is not a team extension: add it first on the admin page (تحويلات الفريق)")
 
 
 def create_user(session: Session, username: str, password: str, role: str, ext: str | None = None,

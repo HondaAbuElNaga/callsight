@@ -330,7 +330,7 @@ def register(app: FastAPI, *, DB, User, Manager, cfg, audit_analysis) -> None:
             exts = [user.ext]
         elif agent:
             if agent not in exts:
-                raise HTTPException(422, "extension is not a team agent (teams.yaml)")
+                raise HTTPException(422, "extension is not a team extension")
             exts = [agent]
         now = _now()
         names, users = _names(s), usernames(s)

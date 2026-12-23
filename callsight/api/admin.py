@@ -15,9 +15,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import followups as fu
+from .. import roster
 from ..db.models import AdminLog, ApiClient, AppUser, Call, GoldClip
 from ..retention import drop_draft  # moved to retention: the nightly job erases gold clips too
 from . import auth
+from . import team as team_routes
 
 log_ = logging.getLogger(__name__)
 WEB_ROLES = ("supervisor", "agent")
@@ -84,20 +86,23 @@ def register(app: FastAPI, *, DB, Admin, cfg) -> None:
         return u
 
     def check_ext(s: Session, role: str, ext: str | None, user_id: int | None = None) -> None:
-        try:
-            auth._check_agent_ext(role, ext, set(cfg.teams().ext_team))    # noqa: SLF001 - one rule for CLI + web
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
-        if role == "agent" and ext:
-            other = s.scalars(select(AppUser).where(AppUser.role == "agent", AppUser.active.is_(True),
-                                                    AppUser.ext == ext, AppUser.id != (user_id or 0))).first()
+        if role == "agent" and not ext:
+            raise HTTPException(422, "حساب الموظف يحتاج إلى تحويلة")
+        if role == "agent" and ext not in team_now(s):
+            raise HTTPException(422, f"التحويلة {ext} ليست من تحويلات الفريق. أضفها أولًا من «تحويلات الفريق».")
+        if role == "agent" and ext:       # any role: an agent on 114 would take the supervisor's own calls from him
+            other = s.scalars(select(AppUser).where(AppUser.active.is_(True), AppUser.ext == ext,
+                                                    AppUser.id != (user_id or 0))).first()
             if other is not None:
-                raise HTTPException(409, f"extension {ext} already belongs to agent {other.username}")
+                raise HTTPException(409, f"التحويلة {ext} مستخدمة في حساب {other.username}")
         if role != "agent" and ext:       # spec 2026-12-01 review: staff on a team ext act as that ext's agent
             other = s.scalars(select(AppUser).where(AppUser.role == "agent", AppUser.active.is_(True),
                                                     AppUser.ext == ext, AppUser.id != (user_id or 0))).first()
             if other is not None:
-                raise HTTPException(409, f"extension {ext} belongs to agent {other.username}: a supervisor needs his own")
+                raise HTTPException(409, f"التحويلة {ext} تخص الموظف {other.username}: يحتاج المشرف إلى تحويلة أخرى")
+
+    def team_now(s: Session) -> set[str]:
+        return set(team_routes.team_now(s, cfg).ext_team)      # read on this transaction, not the 30 s copy
 
     # ---------- users ----------
 
@@ -110,19 +115,22 @@ def register(app: FastAPI, *, DB, Admin, cfg) -> None:
     def create(body: UserIn, user: Admin, s: DB) -> dict:
         if body.role not in WEB_ROLES:
             raise HTTPException(422, "role must be supervisor or agent")
+        roster.lock(s)
         check_ext(s, body.role, body.ext)
         password = auth.generate_password()
         try:
-            u = auth.create_user(s, body.username, password, body.role, body.ext, set(cfg.teams().ext_team))
+            u = auth.create_user(s, body.username, password, body.role, body.ext, team_now(s))
         except ValueError as exc:
             s.rollback()
-            raise HTTPException(422, str(exc)) from None
+            raise HTTPException(422, "اسم الدخول مستخدم من قبل" if "already exists" in str(exc) else
+                                "اسم الدخول: حروف وأرقام ونقطة و _ فقط") from None
         log(s, user, "create_user", f"{u.username} ({u.role})")
         s.commit()
         return {**user_dict(u, _now()), "password": password}     # shown once on the page
 
     @app.patch("/api/admin/users/{user_id}")
     def change(user_id: int, body: UserPatch, user: Admin, s: DB) -> dict:
+        roster.lock(s)
         u = web_user(s, user_id, user)
         role = body.role or u.role
         if role not in WEB_ROLES:
@@ -134,7 +142,7 @@ def register(app: FastAPI, *, DB, Admin, cfg) -> None:
             changed.append(f"role={role} ext={ext or '-'}")
             u.role, u.ext = role, ext
         if body.active is not None and body.active != u.active:
-            if body.active and u.role == "agent":
+            if body.active:                      # staff too: his extension may have become a team one meanwhile
                 check_ext(s, u.role, u.ext, u.id)
             u.active = body.active
             changed.append("enabled" if body.active else "disabled")
@@ -193,6 +201,10 @@ def register(app: FastAPI, *, DB, Admin, cfg) -> None:
             log(s, user, "disable_api_key", f"{c.id} {c.name}")
             s.commit()
         return client_dict(c)
+
+    # ---------- team extensions (spec 2026-12-23-team-editor) ----------
+
+    team_routes.register(app, DB=DB, Admin=Admin, cfg=cfg, log=log, by_hand=by_hand)
 
     # ---------- settings ----------
 

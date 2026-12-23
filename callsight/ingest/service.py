@@ -157,6 +157,15 @@ def run_backfill(session: Session, pbx: PbxAdapter, team: TeamConfig, days: int)
     return res
 
 
+def run_load_day(session: Session, pbx: PbxAdapter, team: TeamConfig, day: date) -> IngestResult:
+    """Calls from 00:00 Riyadh of `day` until now (an extension was added to the team today). The cursor is
+    not moved: the normal ingest goes on from where it was."""
+    rows = pbx.fetch_cdr_between(day_bounds(day)[0], datetime.now(timezone.utc) + timedelta(minutes=5))
+    res = ingest_rows(session, rows, team, _watch(session))
+    session.commit()
+    return res
+
+
 # ---------- recordings ----------
 
 def check_wav(path: Path) -> None:
@@ -264,9 +273,12 @@ def reconcile_day(session: Session, pbx: PbxAdapter, team: TeamConfig, audio_dir
 
 # ---------- agents ----------
 
-def sync_agents(session: Session, pbx: PbxAdapter, team: TeamConfig) -> tuple[int, int]:
+def sync_agents(session: Session, pbx: PbxAdapter, team: TeamConfig | Callable[[], TeamConfig]) -> tuple[int, int]:
+    """team as a function: read after the slow PBX calls, so an extension added meanwhile is not undone here."""
     queues = pbx.list_queues()
     exts = {e["ext"]: e["name"] for e in pbx.list_extensions()}
+    if callable(team):
+        team = team()
     for q in queues:
         session.merge(Queue(number=q["number"], name=q["name"], team=team.queue_team.get(q["number"])))
         for a in q["agents"]:

@@ -1,0 +1,298 @@
+"""The admin adds an employee extension on the web page (spec 2026-12-23-team-editor)."""
+import asyncio
+import json
+from datetime import date, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import select, text
+
+import test_live_board as lb
+import test_service as ts
+from callsight import agent_score, followups as fu, kpi, roster, shifts
+from callsight.api.main import ApiConfig, create_app
+from callsight.config import RIYADH, load_teams, ROOT
+from callsight.db.models import (AdminLog, Agent, AppUser, Call, CallFollowup, CallLeg, ForwardPerson, Queue,
+                                 TeamExtension)
+from callsight.ingest import service
+from callsight.ingest.classify import TeamConfig
+from callsight.live.events import CallState, Member
+from callsight.live.state import LiveState
+from fastapi.testclient import TestClient
+from live_fakes import FakeRedis
+from test_agent_supervisor_api import env, login  # noqa: F401
+from test_api import SECRET, TEAM, engine  # noqa: F401
+from test_erp_api import h, make_key
+
+HOURS = {"start": "13:00", "day_end": "21:30", "missed_until": "22:15", "form_due": "22:30", "days_off": ["saturday"]}
+BODY = {"ext": "604", "team": "customer_service", "hours": HOURS}
+
+
+@pytest.fixture
+def web(env, tmp_path, monkeypatch):  # noqa: F811
+    _, Session, ids, *_ = env
+    with Session() as s:
+        s.execute(text("TRUNCATE team_extension, forward_person, queue RESTART IDENTITY CASCADE"))
+        s.add_all([Agent(ext=e, name=f"n{e}") for e in ("604", "605", "601", "6401", "300", "114")])
+        s.add_all([ForwardPerson(branch="b", name="x", ext="601"), Queue(number="6500", name="q")])
+        s.add(Agent(ext="6500", name="q"))
+        s.commit()
+
+    def source():
+        with Session() as s:
+            return roster.read(s)
+    monkeypatch.setattr(roster, "source", source)
+    roster.clear()
+    jobs = []
+    app = create_app(Session, ApiConfig(
+        secret=SECRET, audio_dir=tmp_path, teams=lambda: roster.merge_teams(TEAM, roster.rows()),
+        file_teams=lambda: TEAM, team_job=lambda k, d, again: jobs.append((k, d, again)) or True))
+    client = TestClient(app)
+    login(client, "root")
+    yield SimpleNamespace(c=client, S=Session, jobs=jobs, ids=ids)
+    with Session() as s:
+        s.execute(text("TRUNCATE team_extension"))
+        s.commit()
+
+
+def riyadh_today() -> date:
+    return datetime.now(RIYADH).date()
+
+
+def test_add_then_create_the_login(web):
+    login_604 = {"username": "new", "role": "agent", "ext": "604"}
+    r = web.c.post("/api/admin/users", json=login_604)
+    assert r.status_code == 422 and "تحويلات الفريق" in r.json()["detail"]
+    assert "604" in [p["ext"] for p in web.c.get("/api/admin/team").json()["phones"]]
+    assert web.c.post("/api/admin/team", json=BODY).json() == {"ext": "604", "loading": True}
+    assert web.jobs == [("load", riyadh_today(), False)]
+    page = web.c.get("/api/admin/team").json()
+    row = next(x for x in page["rows"] if x["ext"] == "604")
+    assert row["page"] and row["today"] and row["hours"] == HOURS and row["joined"] == riyadh_today().isoformat()
+    assert not next(x for x in page["rows"] if x["ext"] == "119")["page"]
+    assert "604" not in [p["ext"] for p in page["phones"]]
+    assert web.c.post("/api/admin/users", json=login_604).status_code == 200
+    assert "604" in roster.merge_teams(TEAM, roster.rows()).ext_team
+    with web.S() as s:
+        a = s.get(Agent, "604")
+        assert a.in_team and a.team == "customer_service"
+        assert s.scalar(select(AdminLog.target).where(AdminLog.action == "team_add")).startswith("604 customer_service")
+
+
+@pytest.mark.parametrize("change,code", [
+    ({"ext": "119"}, 409), ({"ext": "999"}, 422), ({"ext": "6401"}, 422), ({"ext": "6500"}, 422), ({"ext": "601"}, 409),
+    ({"ext": "114"}, 409), ({"ext": "60x"}, 422), ({"ext": "٦٠٤"}, 422), ({"team": "sales"}, 422), ({"hours": None}, 422),
+    ({"hours": {**HOURS, "start": "9:00"}}, 422), ({"hours": {**HOURS, "start": "22:00"}}, 422),
+    ({"hours": {**HOURS, "form_due": "14:00"}}, 422), ({"hours": {**HOURS, "days_off": ["sat"]}}, 422),
+    ({"hours": {**HOURS, "days_off": [d for d in shifts.WEEKDAYS if d != "friday"]}}, 422)])
+def test_refusals_are_arabic_text(web, change, code):
+    r = web.c.post("/api/admin/team", json={**BODY, **change})
+    assert r.status_code == code and any("\u0600" <= ch <= "\u06ff" for ch in r.json()["detail"])
+    assert web.jobs == []
+
+
+def test_disabled_supervisor_on_the_extension_blocks_it_and_second_add(web):
+    r = web.c.post("/api/admin/users", json={"username": "sup", "role": "supervisor", "ext": "605"})
+    web.c.patch(f"/api/admin/users/{r.json()['id']}", json={"active": False})
+    assert web.c.post("/api/admin/team", json={**BODY, "ext": "605"}).status_code == 409
+    assert web.c.post("/api/admin/team", json=BODY).status_code == 200
+    assert web.c.post("/api/admin/team", json=BODY).status_code == 409
+
+
+def test_agent_login_cannot_take_an_active_supervisors_extension(web, tmp_path):
+    team = TeamConfig(ext_team={**TEAM.ext_team, "114": "customer_service"}, queue_team=TEAM.queue_team)
+    c = TestClient(create_app(web.S, ApiConfig(secret=SECRET, audio_dir=tmp_path, teams=lambda: team)))
+    login(c, "root")
+    r = c.post("/api/admin/users", json={"username": "x114", "role": "agent", "ext": "114"})
+    assert r.status_code == 409 and "boss" in r.json()["detail"]
+
+
+def test_only_a_person_who_is_admin(web):
+    key = make_key(web.c)
+    calls = [("POST", "/api/admin/team", BODY), ("PUT", "/api/admin/team/604/hours", HOURS),
+             ("DELETE", "/api/admin/team/604", None), ("POST", "/api/admin/team/refresh", None),
+             ("POST", "/api/admin/team/604/load", None)]
+    for m, url, body in calls:
+        assert web.c.request(m, url, json=body, headers=h(key, "root")).status_code == 403
+    for user in ("boss", "ali"):
+        login(web.c, user)
+        assert web.c.get("/api/admin/team").status_code == 403
+        for m, url, body in calls:
+            assert web.c.request(m, url, json=body).status_code == 403
+
+
+def test_hours_change_is_logged_old_to_new(web):
+    web.c.post("/api/admin/team", json=BODY)
+    new = {**HOURS, "start": "08:00", "days_off": []}
+    assert web.c.put("/api/admin/team/604/hours", json=new).status_code == 200
+    assert web.c.put("/api/admin/team/119/hours", json=new).status_code == 404
+    with web.S() as s:
+        why = s.scalar(select(AdminLog.reason).where(AdminLog.action == "team_hours"))
+    assert why == "13:00-21:30/22:15/22:30 off:sat -> 08:00-21:30/22:15/22:30 off:-"
+    assert shifts.parse_shift("604", roster.rows()[0].hours).start.hour == 8      # the shared copy was cleared
+
+
+def test_undo_only_on_the_same_day_without_login_or_forms(web):
+    def undo():
+        return web.c.delete("/api/admin/team/604").status_code
+    assert undo() == 404 and web.c.delete("/api/admin/team/119").status_code == 404
+    web.c.post("/api/admin/team", json=BODY)
+    uid = web.c.post("/api/admin/users", json={"username": "new", "role": "agent", "ext": "604"}).json()["id"]
+    assert undo() == 409
+    web.c.patch(f"/api/admin/users/{uid}", json={"active": False})
+    assert undo() == 409                                   # a disabled login still holds the extension
+    with web.S() as s:
+        s.get(AppUser, uid).ext = None
+        s.add(CallFollowup(call_id=web.ids["own"], owner_ext="604", filled_by=uid, no_followup=True,
+                           first_filled_at=datetime.now(RIYADH), updated_at=datetime.now(RIYADH), updated_by=uid))
+        s.commit()
+    assert undo() == 409                                   # a saved form
+    with web.S() as s:
+        s.execute(text("DELETE FROM call_followup"))
+        s.get(TeamExtension, "604").joined = riyadh_today() - timedelta(days=1)
+        s.commit()
+    assert undo() == 409                                   # the next day
+    with web.S() as s:
+        s.get(TeamExtension, "604").joined = riyadh_today()
+        s.commit()
+    assert undo() == 200
+    with web.S() as s:
+        assert not s.get(Agent, "604").in_team
+    assert "604" in [p["ext"] for p in web.c.get("/api/admin/team").json()["phones"]]
+
+
+def test_after_sales_needs_no_hours(web):
+    assert web.c.post("/api/admin/team", json={"ext": "605", "team": "after_sales"}).status_code == 200
+    assert web.c.put("/api/admin/team/605/hours", json=HOURS).status_code == 422
+
+
+# ---------- merging ----------
+
+@pytest.mark.shifts
+def test_empty_table_changes_nothing_and_file_wins():
+    base = load_teams(ROOT / "config" / "teams.yaml")
+    assert roster.merge_teams(base, ()) is base and shifts.rules() is shifts.file_rules()
+    row = roster.Row("119", "after_sales", date(2027, 1, 1), HOURS)
+    assert roster.merge_teams(base, [row]).ext_team["119"] == "customer_service"
+    assert roster.merge_rules(shifts.file_rules(), [row]) == shifts.file_rules()
+
+
+@pytest.mark.shifts
+def test_rules_of_an_added_extension_with_one_read(monkeypatch):
+    reads = []
+    row = roster.Row("604", "customer_service", date(2026, 12, 23), HOURS)
+    monkeypatch.setattr(roster, "source", lambda: reads.append(1) or (row,))
+
+    def t(d, hh):
+        return datetime(2026, 12, d, hh, tzinfo=RIYADH)
+    assert not shifts.missed_counts("604", t(22, 14)) and shifts.missed_counts("604", t(23, 14))
+    assert not shifts.missed_counts("604", t(23, 10)) and not shifts.missed_counts("604", t(26, 14))   # hours, Saturday
+    assert shifts.form_due("604", t(23, 14)) == datetime(2026, 12, 23, 22, 30, tzinfo=RIYADH)
+    assert not fu.is_needed(Call(direction="inbound", status="answered", agent_ext="604", talk_seconds=100,
+                                 start_time=t(22, 14)), ["604"], t(1, 0))
+    assert fu.is_needed(Call(direction="inbound", status="answered", agent_ext="604", talk_seconds=100,
+                             start_time=t(23, 14)), ["604"], t(1, 0))
+    assert len(reads) == 1
+
+
+@pytest.mark.shifts
+def test_kpi_uses_the_added_hours(web, monkeypatch):
+    row = roster.Row("604", "customer_service", date(2026, 12, 1), {**HOURS, "days_off": []})
+    monkeypatch.setattr(roster, "source", lambda: (row,))
+    roster.clear()
+    d = date(2026, 12, 2)
+    with web.S() as s:
+        for i, hh in enumerate((14, 10)):                  # lost in the queue: inside his hours / before them
+            st = datetime(2026, 12, 2, hh, tzinfo=RIYADH)
+            s.add(Call(uid=f"Q{i}", direction="inbound", entry="queue", customer_number=f"050000001{i}",
+                       team="customer_service", start_time=st, end_time=st + timedelta(seconds=60), wait_seconds=60,
+                       talk_seconds=0, total_seconds=60, status="abandoned_queue", recording_status="none"))
+        s.flush()
+        got = agent_score.compute(s, d, d + timedelta(days=1), ["604"], ["604"],
+                                  now=datetime(2026, 12, 5, 12, tzinfo=RIYADH))
+        s.rollback()
+    assert got["agents"]["604"]["missed"] == 1
+
+
+def test_a_read_that_started_before_clear_is_not_kept(monkeypatch):
+    old, new = (), (roster.Row("604", "customer_service", date(2026, 12, 23)),)
+
+    def slow():
+        roster.clear()              # an add is committed while this read runs
+        return old
+    monkeypatch.setattr(roster, "source", slow)
+    assert roster.rows() == old
+    monkeypatch.setattr(roster, "source", lambda: new)
+    assert roster.rows() == new
+
+
+def test_database_error_is_raised(monkeypatch):
+    def down():
+        raise RuntimeError("db down")
+    monkeypatch.setattr(roster, "source", down)
+    with pytest.raises(RuntimeError):
+        roster.rows()
+
+
+# ---------- worker ----------
+
+def test_load_day_takes_today_only_and_keeps_the_cursor(web):
+    asked = []
+
+    class Pbx(ts.FakePbx):
+        def fetch_cdr_between(self, start, end):
+            asked.append((start, end))
+            return self.rows
+    rows = [r for r in ts.ALL_ROWS if r]
+    with web.S() as s:
+        before = service.get_cursor(s)
+        r = service.run_load_day(s, Pbx(rows), ts.TEAM, riyadh_today())
+        assert r.calls and service.get_cursor(s) == before
+    assert asked[0][0] == datetime.combine(riyadh_today(), datetime.min.time(), RIYADH)
+
+
+def test_refresh_reads_the_team_after_the_phone_system(web):
+    seen = {"added": False}
+
+    class Pbx(ts.FakePbx):
+        def list_extensions(self):
+            seen["added"] = True                       # the admin adds 604 while the PBX is answering
+            return [{"ext": "604", "name": "New"}]
+
+        def list_queues(self):
+            return []
+
+    def team():
+        return TeamConfig(ext_team={"604": "customer_service"} if seen["added"] else {"119": "customer_service"})
+    with web.S() as s:
+        service.sync_agents(s, Pbx([]), team)
+        assert s.get(Agent, "604").in_team
+
+
+# ---------- live board ----------
+
+BASE = TeamConfig(ext_team={"104": "customer_service"}, queue_team={"6401": "customer_service"})
+
+
+@pytest.mark.parametrize("raw", [None, "x", "[]", '{"604": "sales"}', '{"6401": "customer_service"}',
+                                 '{"*": "customer_service"}', '{"604": null}', '{"604": ["customer_service"]}'])
+def test_live_refuses_a_bad_list(raw):
+    assert roster.parse_live(raw, BASE) is None
+
+
+def test_live_shows_a_running_call_after_the_add_and_keeps_the_last_list():
+    redis = FakeRedis()
+    svc, *_ = lb.make_service([], redis=redis, team=BASE)
+    ring = CallState("c", (Member("extension", "x", "RING", ext="604"),))
+    assert svc.state.apply(ring, now=1.0) == [] and svc.state.snapshot() == []
+    roster.publish(redis, [roster.Row("604", "customer_service", date(2026, 12, 23))])
+    deltas = asyncio.run(svc._reload_team())
+    assert [d["op"] for d in deltas] == ["upsert"] and svc.state.snapshot()[0]["ringing"] == ["604"]
+    redis.set(roster.LIVE_KEY, "broken")
+    assert asyncio.run(svc._reload_team()) == [] and "604" in svc.state.team.ext_team
+    redis.delete(roster.LIVE_KEY)
+    asyncio.run(svc._reload_team())
+    assert "604" in svc.state.team.ext_team
+    roster.publish(redis, [])                              # undone
+    asyncio.run(svc._reload_team())
+    assert svc.state.team == BASE

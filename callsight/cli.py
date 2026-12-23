@@ -13,7 +13,7 @@
   stats --date D         calls per direction / status / agent for one day
   create-user NAME --role admin|supervisor|agent [--ext 114] [--generate]
                          new web login; asks for the password, or with --generate prints a random one.
-                         An agent needs --ext (a team extension in teams.yaml) and sees only their own calls
+                         An agent needs --ext (a team extension: teams.yaml or added on the admin page) and sees only their own calls
   set-ext NAME --ext 104 new extension for a user (ends that user's open logins)
   set-password NAME [--generate]   new password (ends that user's open logins)
   disable-user NAME      block a web login
@@ -187,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
                       f"recordings {run.recordings_expected}, missing before {run.missing_recordings_before} "
                       f"-> after {run.missing_recordings_after}; {'OK' if run.ok else 'NOT OK'}")
             elif a.cmd == "sync-agents":
-                n_ext, n_q = service.sync_agents(s, pbx, wiring.teams())
+                n_ext, n_q = service.sync_agents(s, pbx, wiring.teams)
                 print(f"synced {n_ext} extensions, {n_q} queues")
             elif a.cmd == "stats":
                 day = _day(a.date)

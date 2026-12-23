@@ -1,5 +1,7 @@
 # Which phone-system extensions are "the team". Only calls that touch these are saved.
-# After adding an extension: run  python -m callsight backfill --days 7  to load its older calls,
+# A new employee is added on the admin page («تحويلات الفريق», spec 2026-12-23-team-editor), not here: the page adds to
+# this list and this file wins on a conflict. Team names are fixed in the code.
+# After adding an extension by hand here: run  python -m callsight backfill --days 7  to load its older calls,
 # and restart the `live` service (the live board reads this file only when it starts).
 teams:
   customer_service:

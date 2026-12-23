@@ -64,6 +64,9 @@ STAFF_ONLY = {
     # erp-api spec: API keys (admin, by hand only) + the live board once over HTTP (staff)
     ("GET", "/api/admin/api-clients"), ("POST", "/api/admin/api-clients"),
     ("POST", "/api/admin/api-clients/{client_id}/disable"), ("GET", "/api/live/snapshot"),
+    # team extensions (spec 2026-12-23-team-editor): admin only, writes never with an API key
+    ("GET", "/api/admin/team"), ("POST", "/api/admin/team"), ("PUT", "/api/admin/team/{ext}/hours"),
+    ("DELETE", "/api/admin/team/{ext}"), ("POST", "/api/admin/team/refresh"), ("POST", "/api/admin/team/{ext}/load"),
 }
 CATCH_ALL = {("GET", "/api/{rest:path}")}       # plain 404 for unknown /api paths
 ORIGIN = "http://testserver"                     # live WebSocket Origin allowlist in these tests
@@ -342,9 +345,9 @@ def test_create_agent_needs_team_extension(env):
     with Session() as s:
         with pytest.raises(ValueError, match="--ext"):
             auth.create_user(s, "a1", PASSWORD, "agent", None, TEAM.ext_team)
-        with pytest.raises(ValueError, match="teams.yaml"):
+        with pytest.raises(ValueError, match="not a team extension"):
             auth.create_user(s, "a2", PASSWORD, "agent", "302", TEAM.ext_team)
-        with pytest.raises(ValueError, match="teams.yaml"):
+        with pytest.raises(ValueError, match="not a team extension"):
             auth.create_user(s, "a3", PASSWORD, "agent", "119")          # no teams given -> refused
         assert auth.create_user(s, "a4", PASSWORD, "agent", "104", TEAM.ext_team).ext == "104"
 

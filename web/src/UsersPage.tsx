@@ -1,7 +1,8 @@
 // Admin page (agent-supervisor spec): supervisor / agent accounts, follow-up settings, admin log.
 import { useCallback, useEffect, useState } from "react";
-import { api, Refused, Unauthorized, type AdminLogRow, type ApiClientRow, type AppUserRow, type Me, type Settings } from "./api";
+import { api, Refused, Unauthorized, type AdminLogRow, type ApiClientRow, type AppUserRow, type Me, type Settings, type TeamPage } from "./api";
 import { ROLE_LABEL, formatDateTime } from "./format";
+import { TeamPanel } from "./TeamPanel";
 
 interface Props { me: Me; onBack: () => void; onLogout: () => void; onExpired: () => void }
 
@@ -12,6 +13,8 @@ export function UsersPage({ me, onBack, onLogout, onExpired }: Props) {
   const [keys, setKeys] = useState<ApiClientRow[]>([]);
   const [newKey, setNewKey] = useState<{ name: string; key: string } | null>(null);
   const [keyName, setKeyName] = useState("");
+  const [team, setTeam] = useState<TeamPage | null>(null);
+  const [move, setMove] = useState<{ id: number; ext: string } | null>(null);   // changing one login's extension
   const [error, setError] = useState("");
   const [secret, setSecret] = useState<{ username: string; password: string } | null>(null);
   const [name, setName] = useState("");
@@ -28,6 +31,7 @@ export function UsersPage({ me, onBack, onLogout, onExpired }: Props) {
     api.settings().then(setSettings).catch(fail);
     api.adminLog().then(setLog).catch(fail);
     api.apiClients().then(setKeys).catch(fail);
+    api.team().then(setTeam).catch(fail);
   }, [fail]);
   useEffect(() => { reload(); }, [reload]);
 
@@ -53,6 +57,14 @@ export function UsersPage({ me, onBack, onLogout, onExpired }: Props) {
   const disableKey = (k: ApiClientRow) => run(async () => {
     if (!window.confirm(`إيقاف مفتاح «${k.name}»؟ يتوقف النظام المرتبط به فورًا، ولا يمكن إعادة تفعيله.`)) return;
     await api.disableApiClient(k.id);
+  });
+  // an agent's extension is picked: a team extension nobody active uses
+  const free = (team?.rows ?? []).filter((r) => !users.some((u) => u.active && u.ext === r.ext));
+  const extOption = (r: { ext: string; name: string }) => <option key={r.ext} value={r.ext}>{r.ext}{r.name ? ` – ${r.name}` : ""}</option>;
+  const saveMove = (u: AppUserRow) => run(async () => {
+    if (!move) return;
+    await api.changeUser(u.id, move.ext.trim() ? { ext: move.ext.trim() } : { clear_ext: true });
+    setMove(null);
   });
   const saveSetting = (patch: Partial<Settings>) => run(() => api.saveSettings({ ...settings, ...patch }));
 
@@ -92,11 +104,17 @@ export function UsersPage({ me, onBack, onLogout, onExpired }: Props) {
                   <td>{web ? <>
                     <button className="link" onClick={() => run(() => api.changeUser(u.id, { active: !u.active }))}>{u.active ? "إيقاف" : "تفعيل"}</button>
                     <button className="link" onClick={() => reset(u)}>كلمة مرور جديدة</button>
-                    <button className="link" onClick={() => {
-                      const v = window.prompt("التحويلة الجديدة (أرقام فقط، اتركها فارغة للحذف):", u.ext ?? "");
-                      if (v === null) return;
-                      run(() => api.changeUser(u.id, v.trim() ? { ext: v.trim() } : { clear_ext: true }));
-                    }}>تغيير التحويلة</button>
+                    {move?.id !== u.id
+                      ? <button className="link" onClick={() => setMove({ id: u.id, ext: u.role === "agent" ? "" : u.ext ?? "" })}>تغيير التحويلة</button>
+                      : <form onSubmit={(e) => { e.preventDefault(); saveMove(u); }}>
+                        {u.role === "agent"
+                          ? <select aria-label="التحويلة الجديدة" value={move.ext} onChange={(e) => setMove({ id: u.id, ext: e.target.value })}>
+                            <option value="">اختر التحويلة</option>{free.map(extOption)}</select>
+                          : <input aria-label="التحويلة الجديدة" dir="ltr" inputMode="numeric" pattern="[0-9]{1,6}" title="أرقام فقط، أو فارغة للحذف" value={move.ext} maxLength={6}
+                            onChange={(e) => setMove({ id: u.id, ext: e.target.value })} />}
+                        <button className="link" disabled={u.role === "agent" && !move.ext}>حفظ</button>
+                        <button type="button" className="link" onClick={() => setMove(null)}>إلغاء</button>
+                      </form>}
                   </> : <span className="muted small">{u.role === "admin" ? "من سطر الأوامر" : ""}</span>}</td>
                 </tr>
               );
@@ -107,16 +125,21 @@ export function UsersPage({ me, onBack, onLogout, onExpired }: Props) {
         <form className="filters" onSubmit={(e) => { e.preventDefault(); create(); }}>
           <label>اسم الدخول <input dir="ltr" value={name} maxLength={50} placeholder="ali.ahmed" onChange={(e) => setName(e.target.value)} /></label>
           <label>الدور
-            <select value={role} onChange={(e) => setRole(e.target.value)}>
+            <select value={role} onChange={(e) => { setRole(e.target.value); setExt(""); }}>
               <option value="agent">موظف</option>
               <option value="supervisor">مشرف</option>
             </select>
           </label>
-          <label>التحويلة {role === "agent" ? "(مطلوبة)" : "(اختيارية)"} <input dir="ltr" inputMode="numeric" value={ext} maxLength={6} onChange={(e) => setExt(e.target.value)} /></label>
+          <label>التحويلة {role === "agent" ? "(مطلوبة)" : "(اختيارية)"} {role === "agent"
+            ? <select value={ext} onChange={(e) => setExt(e.target.value)}><option value="">اختر التحويلة</option>{free.map(extOption)}</select>
+            : <input dir="ltr" inputMode="numeric" pattern="[0-9]{1,6}" title="أرقام فقط" value={ext} maxLength={6} onChange={(e) => setExt(e.target.value)} />}</label>
           <div className="filter-actions"><button className="primary" disabled={!name.trim() || (role === "agent" && !ext.trim())}>إنشاء</button></div>
         </form>
+        <p className="muted small">موظف جديد لا تظهر تحويلته؟ أضفها أولًا من «تحويلات الفريق» بالأسفل.</p>
         <p className="muted small">لا يُحذف المستخدم نهائيًا: الإيقاف يمنع الدخول ويُنهي جلساته، ويبقى سجله.</p>
       </section>
+
+      {team && <TeamPanel team={team} run={run} />}
 
       <section className="panel">
         <h2>المتابعة ومعاودة الاتصال</h2>
@@ -180,4 +203,5 @@ const ACTION_LABEL: Record<string, string> = {
   create_user: "إنشاء مستخدم", change_user: "تعديل مستخدم", reset_password: "كلمة مرور جديدة", setting: "إعداد",
   delete_call_content: "حذف محتوى مكالمة", share_call: "مشاركة مكالمة", unshare_call: "سحب مشاركة", share_reply: "رد الموظف على المشرف", share_reply_removed: "حذف رد الموظف", share_close: "إغلاق محادثة مشاركة", share_message: "رسالة في محادثة مشاركة", share_archive: "أرشفة محادثة مشاركة", share_reopen: "إعادة فتح محادثة مشاركة",
   create_api_key: "إنشاء مفتاح API", disable_api_key: "إيقاف مفتاح API",
+  team_add: "إضافة تحويلة للفريق", team_hours: "تعديل مواعيد تحويلة", team_undo: "تراجع عن إضافة تحويلة",
 };

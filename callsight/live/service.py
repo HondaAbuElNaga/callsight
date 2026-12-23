@@ -29,6 +29,7 @@ from typing import Any, Awaitable, Callable
 
 from ..pbx.authblock import AuthGuard
 from ..pbx.base import AuthError, PbxError, PbxUnavailable, TokenLimit
+from .. import roster
 from .bus import Publisher
 from .events import TOPICS, CallState, parse
 from .state import LiveState
@@ -191,6 +192,7 @@ class LiveService:
         self.backoff = backoff or Backoff()
         self._wall, self._mono, self._sleep = wall, mono, sleep
         self.state = LiveState(team=team)       # team only: other company calls are never published
+        self.base_team = team                   # teams.yaml; the admin page's extensions are added from Redis
         self.pub = Publisher(redis, clock=wall)
         self.tokens = TokenStore(token_file, clock=wall)
         self.status = "disconnected"
@@ -205,6 +207,20 @@ class LiveService:
             self.pub.publish(self.state.snapshot(), deltas, self.status, self.state.channels())
         except Exception as exc:  # noqa: BLE001 - Redis hiccup: the next publish carries the full snapshot again
             log.warning("could not publish live state (%s)", type(exc).__name__)
+
+    async def _reload_team(self) -> list[dict]:
+        """teams.yaml + the extensions added on the admin page. Missing / bad key or Redis down: keep the last list."""
+        if self.base_team is None:
+            return []
+        try:
+            raw = await asyncio.to_thread(self.redis.get, roster.LIVE_KEY)
+        except Exception:  # noqa: BLE001
+            return []
+        team = roster.parse_live(raw, self.base_team)
+        if team is None or team == self.state.team:
+            return []
+        log.info("live: team list changed: %s", sorted(team.ext_team))
+        return self.state.set_team(team)
 
     # ---------- token ----------
 
@@ -297,6 +313,7 @@ class LiveService:
             now = self._mono()
             sync_until, last_rx = now + self.t.sync_grace, now
             next_beat, next_prune = now + self.t.heartbeat, now + self.t.prune_every
+            await self._reload_team()
             self._publish(self.state.reset(), "syncing")
             while not self.stop.is_set():
                 now = self._mono()
@@ -320,7 +337,7 @@ class LiveService:
                     self._publish([])                  # keeps the snapshot key alive
                 if now >= next_prune:
                     next_prune = now + self.t.prune_every
-                    gone = self.state.prune(self._wall())
+                    gone = await self._reload_team() + self.state.prune(self._wall())
                     if gone:
                         self._publish(gone)
                 if now - last_rx > self.t.idle_timeout:

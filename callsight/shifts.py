@@ -49,6 +49,14 @@ def _weekdays(names) -> frozenset[int]:
     return frozenset(WEEKDAYS.index(d) for d in days)
 
 
+def parse_shift(ext, v: dict) -> Shift:
+    sh = Shift(_t(v["start"]), _t(v["day_end"]), _t(v["missed_until"]), _t(v["form_due"]),
+               _weekdays(v.get("days_off")))
+    if not (sh.start < sh.day_end <= sh.missed_until and sh.start < sh.form_due):
+        raise ValueError(f"shifts.yaml: extension {ext}: times out of order")
+    return sh
+
+
 def parse(data: dict) -> Rules:
     since = data.get("from")
     if isinstance(since, str):
@@ -56,11 +64,7 @@ def parse(data: dict) -> Rules:
     hol = _weekdays(data.get("holidays"))
     shifts = {}
     for ext, v in (data.get("shifts") or {}).items():
-        sh = Shift(_t(v["start"]), _t(v["day_end"]), _t(v["missed_until"]), _t(v["form_due"]),
-                   _weekdays(v.get("days_off")))
-        if not (sh.start < sh.day_end <= sh.missed_until and sh.start < sh.form_due):
-            raise ValueError(f"shifts.yaml: extension {ext}: times out of order")
-        shifts[str(ext)] = sh
+        shifts[str(ext)] = parse_shift(ext, v)
     joined = {}
     for ext, d in (data.get("joined") or {}).items():
         joined[str(ext)] = d if isinstance(d, date) else date.fromisoformat(str(d))
@@ -72,11 +76,17 @@ def _file() -> Path:
 
 
 @lru_cache(maxsize=1)
-def rules() -> Rules:
+def file_rules() -> Rules:
     p = _file()
     if not p.exists():
         return Rules(None, frozenset(), {})
     return parse(yaml.safe_load(p.read_text(encoding="utf-8")) or {})
+
+
+def rules() -> Rules:
+    """The file + the extensions added on the admin page (spec 2026-12-23-team-editor)."""
+    from . import roster
+    return roster.merged_rules(file_rules())
 
 
 def joined_at(ext: str | None) -> datetime | None:

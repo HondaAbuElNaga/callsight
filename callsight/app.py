@@ -5,6 +5,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
+from . import roster
 from .config import ROOT, Settings, load_teams
 from .db.session import make_session_factory
 from .ingest.classify import TeamConfig
@@ -21,8 +22,13 @@ def session_factory():
     return make_session_factory(settings().database_url)
 
 
-def teams() -> TeamConfig:
+def file_teams() -> TeamConfig:
     return load_teams(settings().teams_file)   # re-read each time, so edits apply without restart
+
+
+def teams() -> TeamConfig:
+    """config/teams.yaml + the extensions added on the admin page (spec 2026-12-23-team-editor)."""
+    return roster.merge_teams(file_teams(), roster.rows())
 
 
 def reports_dir() -> Path:
