@@ -1,6 +1,7 @@
 """Extensions the admin adds on the web page (spec 2026-12-23-team-editor, table team_extension).
 
-config/teams.yaml + config/shifts.yaml stay the base; the table only adds to them (the file wins on a conflict).
+config/teams.yaml + config/shifts.yaml stay the base; the table adds extensions to them (the file wins on a conflict).
+A row without a team only replaces the work hours of an extension of the files (104, 114, 119).
 app.teams() and shifts.rules() both merge the same in-process copy, so an extension never appears without its start
 day and hours. The copy is at most CACHE_SECONDS old; the admin routes clear it after their commit. A database error
 is raised, never hidden: an extension that silently disappears would make the ingest skip its calls.
@@ -37,8 +38,8 @@ _EXT = re.compile(r"[0-9]{1,6}")
 @dataclass(frozen=True)
 class Row:
     ext: str
-    team: str
-    joined: date
+    team: str | None                 # None = only new hours for an extension of teams.yaml
+    joined: date | None
     hours: dict | None = None        # shifts.yaml form: {start, day_end, missed_until, form_due, days_off}
 
 
@@ -94,7 +95,7 @@ def clear() -> None:
 # ---------- merging (pure) ----------
 
 def merge_teams(base: TeamConfig, extra: Iterable[Row]) -> TeamConfig:
-    add = [r for r in extra if r.ext not in base.ext_team]
+    add = [r for r in extra if r.team and r.ext not in base.ext_team]
     if not add:
         return base
     return replace(base, ext_team={**base.ext_team, **{r.ext: r.team for r in add}},
@@ -103,11 +104,13 @@ def merge_teams(base: TeamConfig, extra: Iterable[Row]) -> TeamConfig:
 
 def merge_rules(base: shifts.Rules, extra: Iterable[Row]) -> shifts.Rules:
     known = set(base.shifts) | set(base.joined)
-    add = [r for r in extra if r.ext not in known]
-    if not add:
+    extra = list(extra)
+    add = [r for r in extra if r.team and r.ext not in known]
+    timed = [r for r in extra if r.hours and (r.team is None or r.ext not in known)]
+    if not add and not timed:
         return base
     return replace(base, joined={**base.joined, **{r.ext: r.joined for r in add}},
-                   shifts={**base.shifts, **{r.ext: shifts.parse_shift(r.ext, r.hours) for r in add if r.hours}})
+                   shifts={**base.shifts, **{r.ext: shifts.parse_shift(r.ext, r.hours) for r in timed}})
 
 
 _merged: tuple[object, object, shifts.Rules] | None = None
@@ -136,7 +139,7 @@ def lock(s: Session) -> None:
 # ---------- the live board (no database there) ----------
 
 def publish(redis, extra: Iterable[Row]) -> None:
-    redis.set(LIVE_KEY, json.dumps({r.ext: r.team for r in extra}))
+    redis.set(LIVE_KEY, json.dumps({r.ext: r.team for r in extra if r.team}))
 
 
 def parse_live(raw, base: TeamConfig) -> TeamConfig | None:

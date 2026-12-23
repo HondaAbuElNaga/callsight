@@ -59,6 +59,13 @@ login there. No file edit, no deploy, no restart.
 - [x] With an empty table, teams and shifts equal the config files; a KPI report reads the table at most once.
 - [x] Full pytest passes; web build OK; the flow is checked in the browser.
 
+## Part 2: hours of 104, 114, 119 on the page (user 2026-12-23, after go-live)
+- «تعديل المواعيد» works for every customer-service extension, also the ones from the config files. The new hours are a
+  `team_extension` row without a team (migration 0035) and win over `shifts.yaml`; saving the file's own hours again
+  removes the row. Such a row never puts an extension into a team. Team, start day and undo of file extensions stay
+  read-only; 116 has no hours. A confirm says that past days change too.
+- The box «نهاية اليوم» is now «آخر وقت لمكالمات اليوم»; a refusal names the wrong box with its time.
+
 ## Technical approach
 - `./config` is read-only in every container. New table `team_extension` (migration 0034). YAML = base, table =
   additions; YAML wins on a conflict.

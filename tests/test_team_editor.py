@@ -128,11 +128,55 @@ def test_hours_change_is_logged_old_to_new(web):
     web.c.post("/api/admin/team", json=BODY)
     new = {**HOURS, "start": "08:00", "days_off": []}
     assert web.c.put("/api/admin/team/604/hours", json=new).status_code == 200
-    assert web.c.put("/api/admin/team/119/hours", json=new).status_code == 404
+    assert web.c.put("/api/admin/team/116/hours", json=new).status_code == 422      # after sales: no hours
+    assert web.c.put("/api/admin/team/605/hours", json=new).status_code == 404      # not in the team
     with web.S() as s:
         why = s.scalar(select(AdminLog.reason).where(AdminLog.action == "team_hours"))
     assert why == "13:00-21:30/22:15/22:30 off:sat -> 08:00-21:30/22:15/22:30 off:-"
     assert shifts.parse_shift("604", roster.rows()[0].hours).start.hour == 8      # the shared copy was cleared
+
+
+@pytest.mark.shifts
+def test_hours_of_a_file_extension(web):
+    def row():
+        return next(x for x in web.c.get("/api/admin/team").json()["rows"] if x["ext"] == "119")
+    t = datetime(2026, 12, 22, 12, 30, tzinfo=RIYADH)
+    first, live_before = row(), roster.merge_teams(TEAM, roster.rows())
+    assert first["can_edit"] and first["hours"]["start"] == "13:00" and not shifts.missed_counts("119", t)
+    new = {**first["hours"], "start": "12:00", "days_off": ["sunday"]}
+    assert web.c.put("/api/admin/team/119/hours", json=new).status_code == 200
+    assert row()["hours"] == new and row()["joined"] == first["joined"] and not row()["page"]
+    assert shifts.missed_counts("119", t) and shifts.joined_at("119") is None       # the new hours, no start day
+    assert shifts.rules().shifts["104"] == shifts.file_rules().shifts["104"]
+    assert roster.merge_teams(TEAM, roster.rows()) == live_before
+    redis = FakeRedis()
+    roster.publish(redis, roster.rows())
+    assert redis.get(roster.LIVE_KEY) == "{}"
+    # a hours-only row never puts an extension into a team, nor can it be undone or loaded like an added one
+    assert "119" not in roster.merge_teams(TeamConfig(ext_team={"104": "customer_service"}), roster.rows()).ext_team
+    assert web.c.delete("/api/admin/team/119").status_code == 404
+    assert web.c.post("/api/admin/team/119/load").status_code == 404
+    assert web.c.put("/api/admin/team/119/hours", json={**new, "start": "11:00"}).status_code == 200
+    assert web.c.put("/api/admin/team/119/hours", json=first["hours"]).status_code == 200    # back to the file's
+    with web.S() as s:
+        assert s.get(TeamExtension, "119") is None
+        assert len(s.scalars(select(AdminLog).where(AdminLog.action == "team_hours")).all()) == 3
+    assert not shifts.missed_counts("119", t)
+
+
+def test_refusal_names_the_wrong_box(web):
+    r = web.c.post("/api/admin/team", json={**BODY, "hours": {**HOURS, "start": "08:00", "day_end": "16:00",
+                                                              "missed_until": "15:30", "form_due": "16:00"}})
+    assert r.status_code == 422 and "الفائتة» (15:30)" in r.json()["detail"] and "(16:00)" in r.json()["detail"]
+
+
+def test_add_after_the_file_dropped_the_extension(web):
+    with web.S() as s:
+        s.add(TeamExtension(ext="604", hours=HOURS))         # hours left from when 604 was in the file
+        s.commit()
+    assert web.c.post("/api/admin/team", json=BODY).status_code == 200
+    with web.S() as s:
+        assert s.get(TeamExtension, "604").team == "customer_service"
 
 
 def test_undo_only_on_the_same_day_without_login_or_forms(web):

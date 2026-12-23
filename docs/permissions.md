@@ -103,7 +103,7 @@ R = read, W = write. "own" = only calls of the agent's own extension.
 | GET/PUT /api/admin/settings | follow-up start date, KPI start date | R/W | ❌ | ❌ |
 | GET /api/admin/log | admin log (last 200) | R | ❌ | ❌ |
 | GET/POST /api/admin/api-clients…, …/disable | ERP keys: make / stop | R/W (person only) | ❌ | ❌ |
-| GET /api/admin/team; POST /api/admin/team, PUT …/{ext}/hours, DELETE …/{ext} (same day only), POST …/refresh, POST …/{ext}/load | team extensions added on the page (spec 2026-12-23-team-editor); the ones in `config/teams.yaml` are read-only | R/W (writes: person only) | ❌ | ❌ |
+| GET /api/admin/team; POST /api/admin/team, PUT …/{ext}/hours, DELETE …/{ext} (same day only), POST …/refresh, POST …/{ext}/load | team extensions added on the page (spec 2026-12-23-team-editor); for the ones in `config/teams.yaml` only the work hours can be changed | R/W (writes: person only) | ❌ | ❌ |
 | GET /api/rules, /history, POST /test | rules page: read, history, test a sentence | R | ❌ | ❌ |
 | POST /api/rules/lists/{name}, /topics, /recheck | rules page: change words / topics, re-check 7 days | W (person only) | ❌ | ❌ |
 

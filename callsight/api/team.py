@@ -62,9 +62,14 @@ def check_hours(h: HoursIn | None) -> dict:
         raise HTTPException(422, "اكتب مواعيد العمل الأربعة كاملة (مثل 13:00)")
     if any(d not in shifts.WEEKDAYS for d in h.days_off):
         raise HTTPException(422, "يوم راحة غير معروف")
-    if not h.start < h.day_end <= h.missed_until or h.form_due < h.day_end:
-        raise HTTPException(422, "ترتيب المواعيد غير صحيح: البداية ثم نهاية اليوم ثم آخر وقت لاحتساب الفائتة، "
-                                 "وموعد النماذج بعد نهاية اليوم")
+    if h.day_end <= h.start:
+        raise HTTPException(422, f"«آخر وقت لمكالمات اليوم» ({h.day_end}) يجب أن يكون بعد «بداية العمل» ({h.start})")
+    if h.missed_until < h.day_end:
+        raise HTTPException(422, f"«آخر وقت لاحتساب الفائتة» ({h.missed_until}) لا يمكن أن يكون قبل "
+                                 f"«آخر وقت لمكالمات اليوم» ({h.day_end})")
+    if h.form_due < h.day_end:
+        raise HTTPException(422, f"«آخر موعد للنماذج» ({h.form_due}) لا يمكن أن يكون قبل "
+                                 f"«آخر وقت لمكالمات اليوم» ({h.day_end})")
     off = [d for d in shifts.WEEKDAYS if d in h.days_off]
     if len(set(off) | {shifts.WEEKDAYS[i] for i in shifts.file_rules().holidays}) >= 7:
         raise HTTPException(422, "يجب أن يبقى يوم عمل واحد على الأقل في الأسبوع")
@@ -133,7 +138,8 @@ def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
             joined = extra[ext].joined if page else fr.joined.get(ext)
             out.append({"ext": ext, "name": names.get(ext) or "", "team": team, "page": page,
                         "joined": joined.isoformat() if joined else None,
-                        "hours": extra[ext].hours if page else shift_dict(fr.shifts.get(ext)),
+                        "hours": extra[ext].hours if ext in extra else shift_dict(fr.shifts.get(ext)),
+                        "can_edit": team == HOURS_TEAM,
                         "today": page and joined == today()})
         phones = sorted(free_phones(s, now), key=lambda a: (len(a.ext), a.ext))
         return {"rows": out, "phones": [{"ext": a.ext, "name": a.name or ""} for a in phones],
@@ -165,6 +171,9 @@ def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
                                      + (" (حساب المدير من سطر الأوامر)." if staff.role == "admin" else "."))
         hours = check_hours(body.hours) if body.team == HOURS_TEAM else None
         day = today()
+        if (left := s.get(TeamExtension, ext)) is not None:      # old hours of an extension since taken out of the file
+            s.delete(left)
+            s.flush()
         s.add(TeamExtension(ext=ext, team=body.team, joined=day, hours=hours, added_by=user.id))
         agent.team, agent.in_team = body.team, True
         log(s, user, "team_add", f"{ext} {body.team} {day.isoformat()}", hours_text(hours))
@@ -176,13 +185,22 @@ def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
     def change_hours(ext: str, body: HoursIn, request: Request, user: Admin, s: DB) -> dict:
         by_hand(request)
         roster.lock(s)
-        r = page_row(s, ext)
-        if r.team != HOURS_TEAM:
+        team = team_now(s, cfg).ext_team.get(ext)
+        if team is None:
+            raise HTTPException(404, f"التحويلة {ext} ليست من تحويلات الفريق")
+        if team != HOURS_TEAM:
             raise HTTPException(422, "مواعيد العمل لفريق خدمة العملاء فقط")
-        new = check_hours(body)
-        if new != r.hours:
-            log(s, user, "team_hours", ext, f"{hours_text(r.hours)} -> {hours_text(new)}")
-            r.hours = new
+        new, r = check_hours(body), s.get(TeamExtension, ext)
+        in_file = shift_dict(shifts.file_rules().shifts.get(ext)) if ext in base_teams(cfg).ext_team else None
+        old = r.hours if r is not None else in_file
+        if new != old:
+            log(s, user, "team_hours", ext, f"{hours_text(old)} -> {hours_text(new)}")
+            if new == in_file and r is not None:
+                s.delete(r)                          # back to the file's hours: nothing to keep here
+            elif r is None:
+                s.add(TeamExtension(ext=ext, hours=new, added_by=user.id))
+            else:
+                r.hours = new
             s.commit()
             roster.clear()
         return {"ext": ext, "hours": new}

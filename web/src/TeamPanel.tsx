@@ -1,5 +1,5 @@
 // Team extensions (spec 2026-12-23-team-editor): the admin adds a new employee's extension and work hours here,
-// then creates the login. Extensions from the config files are shown read-only.
+// then creates the login. Of the extensions in the config files only the hours can be changed.
 import { useEffect, useState } from "react";
 import { api, type TeamHours, type TeamPage, type TeamRow } from "./api";
 import { formatDateTime } from "./format";
@@ -8,7 +8,7 @@ import { TEAM_LABEL } from "./KpiPage";
 const DAYS: [string, string][] = [["saturday", "السبت"], ["sunday", "الأحد"], ["monday", "الاثنين"], ["tuesday", "الثلاثاء"],
   ["wednesday", "الأربعاء"], ["thursday", "الخميس"], ["friday", "الجمعة"]];
 const DAY_LABEL = Object.fromEntries(DAYS);
-const TIMES: [keyof Omit<TeamHours, "days_off">, string][] = [["start", "بداية العمل"], ["day_end", "نهاية اليوم"],
+const TIMES: [keyof Omit<TeamHours, "days_off">, string][] = [["start", "بداية العمل"], ["day_end", "آخر وقت لمكالمات اليوم"],
   ["missed_until", "آخر وقت لاحتساب الفائتة"], ["form_due", "آخر موعد للنماذج"]];
 const EMPTY: TeamHours = { start: "", day_end: "", missed_until: "", form_due: "", days_off: [] };
 
@@ -45,11 +45,14 @@ export function TeamPanel({ team, run, error }: Props) {
       + "الخطوة التالية: أنشئ حساب الموظف من «مستخدم جديد».";
     });
   };
-  const saveHours = () => edit && say(async () => {
-    await api.saveTeamHours(edit.ext, edit.hours);
-    setEdit(null);
-    return `حُفظت مواعيد ${edit.ext}.`;
-  });
+  const saveHours = () => {
+    if (!edit || !window.confirm(`تغيير مواعيد ${edit.ext}؟ يسري التغيير على الأيام السابقة أيضًا، فقد تتغير نسبة أدائه فيها.`)) return;
+    say(async () => {
+      await api.saveTeamHours(edit.ext, edit.hours);
+      setEdit(null);
+      return `حُفظت مواعيد ${edit.ext}.`;
+    });
+  };
   const undo = (r: TeamRow) => {
     if (!window.confirm(`التراجع عن إضافة التحويلة ${r.ext}؟ مكالماته تخرج من أرقام الفريق ولا تُحمَّل بقية تسجيلاتها، وما حُمّل يبقى في السجل حتى تحذفه.`)) return;
     say(async () => { await api.undoTeamExt(r.ext); return `أُلغيت إضافة ${r.ext}.`; });
@@ -68,11 +71,12 @@ export function TeamPanel({ team, run, error }: Props) {
             <td className="nowrap">{r.hours ? <>من {r.hours.start} إلى {r.hours.day_end}<br />
               <span className="muted small">الفائتة حتى {r.hours.missed_until}، النماذج حتى {r.hours.form_due}</span></> : "–"}</td>
             <td>{r.hours?.days_off.map((d) => DAY_LABEL[d] ?? d).join("، ") || "–"}</td>
-            <td>{r.page ? <>
-              {r.hours && <button className="link" onClick={() => setEdit({ ext: r.ext, hours: r.hours! })}>تعديل المواعيد</button>}
+            <td>
+              {r.can_edit && <button className="link" onClick={() => setEdit({ ext: r.ext, hours: r.hours ?? EMPTY })}>تعديل المواعيد</button>}
               {r.today && <button className="link" onClick={() => say(async () => { await api.loadTeamToday(r.ext); return "طُلب تحميل مكالمات اليوم."; })}>تحميل مكالمات اليوم</button>}
               {r.today && <button className="link" onClick={() => undo(r)}>تراجع عن الإضافة</button>}
-            </> : <span className="muted small">من ملف الإعدادات</span>}</td>
+              {!r.can_edit && !r.page && <span className="muted small">بلا مواعيد</span>}
+            </td>
           </tr>
         ))}</tbody>
       </table></div>
@@ -81,6 +85,7 @@ export function TeamPanel({ team, run, error }: Props) {
         <form onSubmit={(e) => { e.preventDefault(); saveHours(); }}>
           <h3>مواعيد {edit.ext}</h3>
           <HoursFields value={edit.hours} onChange={(h) => setEdit({ ...edit, hours: h })} />
+          {failed && message}
           <p className="muted small">التعديل يسري على الأيام السابقة أيضًا، فقد تتغير مؤشراتها.</p>
           <div className="filter-actions">
             <button className="primary" disabled={!full(edit.hours)}>حفظ المواعيد</button>
@@ -136,6 +141,7 @@ function HoursFields({ value, onChange }: { value: TeamHours; onChange: (h: Team
         <label key={k}>{text} <input type="time" value={value[k]} onChange={(e) => onChange({ ...value, [k]: e.target.value })} /></label>
       ))}
     </div>
+    <p className="muted small">«آخر وقت لمكالمات اليوم» ليس موعد الانصراف: نموذج المكالمة التي تأتي بعده يُطلب في يوم العمل التالي.</p>
     <p className="small days">أيام راحته (الجمعة إجازة للجميع):{" "}
       {DAYS.filter(([d]) => d !== "friday").map(([d, text]) => (
         <label key={d}><input type="checkbox" checked={value.days_off.includes(d)} onChange={() => toggle(d)} /> {text}{" "}</label>
