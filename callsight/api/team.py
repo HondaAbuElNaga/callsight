@@ -126,6 +126,7 @@ def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
     def team_list(user: Admin, s: DB) -> dict:
         base, extra = base_teams(cfg), {r.ext: r for r in roster.read(s)}
         now, fr = roster.merge_teams(base, extra.values()), shifts.file_rules()
+        used = roster.merge_rules(fr, extra.values())
         names = dict(s.execute(select(Agent.ext, Agent.name)).all())
         jobs = {j.job: j for j in s.scalars(select(JobRun).where(JobRun.job.in_(("sync_agents", "load_team_day"))))}
 
@@ -136,9 +137,13 @@ def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
         for ext, team in sorted(now.ext_team.items(), key=lambda x: (len(x[0]), x[0])):
             page = ext not in base.ext_team
             joined = extra[ext].joined if page else fr.joined.get(ext)
+            hours = shift_dict(used.shifts.get(ext))         # what KPI and forms really use
+            since = max((d for d in (joined, fr.since) if d), default=None)
             out.append({"ext": ext, "name": names.get(ext) or "", "team": team, "page": page,
                         "joined": joined.isoformat() if joined else None,
-                        "hours": extra[ext].hours if ext in extra else shift_dict(fr.shifts.get(ext)),
+                        "hours": hours,
+                        "changed": not page and hours != shift_dict(fr.shifts.get(ext)),        # hours changed here, not the ones of the file
+                        "hours_since": since.isoformat() if since else None,      # new hours re-judge days from here
                         "can_edit": team == HOURS_TEAM,
                         "today": page and joined == today()})
         phones = sorted(free_phones(s, now), key=lambda a: (len(a.ext), a.ext))
@@ -170,13 +175,14 @@ def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
             raise HTTPException(409, f"التحويلة {ext} مسجلة على حساب {staff.username}. غيّر تحويلته أولًا"
                                      + (" (حساب المدير من سطر الأوامر)." if staff.role == "admin" else "."))
         hours = check_hours(body.hours) if body.team == HOURS_TEAM else None
-        day = today()
+        day, was = today(), ""
         if (left := s.get(TeamExtension, ext)) is not None:      # old hours of an extension since taken out of the file
+            was = f"{hours_text(left.hours)} -> "
             s.delete(left)
             s.flush()
         s.add(TeamExtension(ext=ext, team=body.team, joined=day, hours=hours, added_by=user.id))
         agent.team, agent.in_team = body.team, True
-        log(s, user, "team_add", f"{ext} {body.team} {day.isoformat()}", hours_text(hours))
+        log(s, user, "team_add", f"{ext} {body.team} {day.isoformat()}", was + (hours_text(hours) or "-") if was else hours_text(hours))
         s.commit()
         roster.clear()
         return {"ext": ext, "loading": bool(send("load", day))}
@@ -191,8 +197,9 @@ def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
         if team != HOURS_TEAM:
             raise HTTPException(422, "مواعيد العمل لفريق خدمة العملاء فقط")
         new, r = check_hours(body), s.get(TeamExtension, ext)
-        in_file = shift_dict(shifts.file_rules().shifts.get(ext)) if ext in base_teams(cfg).ext_team else None
-        old = r.hours if r is not None else in_file
+        fr = shifts.file_rules()
+        in_file = shift_dict(fr.shifts.get(ext)) if ext in base_teams(cfg).ext_team else None
+        old = shift_dict(roster.merge_rules(fr, roster.read(s)).shifts.get(ext))      # what is used until now
         if new != old:
             log(s, user, "team_hours", ext, f"{hours_text(old)} -> {hours_text(new)}")
             if new == in_file and r is not None:
@@ -200,6 +207,8 @@ def register(app: FastAPI, *, DB, Admin, cfg, log, by_hand) -> None:
             elif r is None:
                 s.add(TeamExtension(ext=ext, hours=new, added_by=user.id))
             else:
+                if r.team and (ext in fr.shifts or ext in fr.joined):   # added here, later copied into the files
+                    r.team = r.joined = None                            # so the files win: now only an hours row
                 r.hours = new
             s.commit()
             roster.clear()

@@ -47,12 +47,12 @@ def web(env, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(roster, "source", source)
     roster.clear()
     jobs = []
-    app = create_app(Session, ApiConfig(
+    cfg = ApiConfig(
         secret=SECRET, audio_dir=tmp_path, teams=lambda: roster.merge_teams(TEAM, roster.rows()),
-        file_teams=lambda: TEAM, team_job=lambda k, d, again, ext: jobs.append((k, d, again)) or True))
-    client = TestClient(app)
+        file_teams=lambda: TEAM, team_job=lambda k, d, again, ext: jobs.append((k, d, again)) or True)
+    client = TestClient(create_app(Session, cfg))
     login(client, "root")
-    yield SimpleNamespace(c=client, S=Session, jobs=jobs, ids=ids)
+    yield SimpleNamespace(c=client, cfg=cfg, S=Session, jobs=jobs, ids=ids)
     with Session() as s:
         s.execute(text("TRUNCATE team_extension"))
         s.commit()
@@ -145,6 +145,7 @@ def test_hours_of_a_file_extension(web):
     assert first["can_edit"] and first["hours"]["start"] == "13:00" and not shifts.missed_counts("119", t)
     new = {**first["hours"], "start": "12:00", "days_off": ["sunday"]}
     assert web.c.put("/api/admin/team/119/hours", json=new).status_code == 200
+    assert row()["changed"] and not first["changed"] and row()["hours_since"] == "2026-11-30"
     assert row()["hours"] == new and row()["joined"] == first["joined"] and not row()["page"]
     assert shifts.missed_counts("119", t) and shifts.joined_at("119") is None       # the new hours, no start day
     assert shifts.rules().shifts["104"] == shifts.file_rules().shifts["104"]
@@ -162,6 +163,48 @@ def test_hours_of_a_file_extension(web):
         assert s.get(TeamExtension, "119") is None
         assert len(s.scalars(select(AdminLog).where(AdminLog.action == "team_hours")).all()) == 3
     assert not shifts.missed_counts("119", t)
+
+
+@pytest.mark.shifts
+def test_new_hours_keep_the_start_day():
+    base = shifts.file_rules()
+    got = roster.merge_rules(base, [roster.Row("114", None, None, {**HOURS, "start": "12:00"})])
+    assert got.joined == base.joined and got.joined["114"] == date(2026, 12, 2) and got.shifts["114"].start.hour == 12
+
+
+def test_undo_without_the_queue_still_takes_the_calls_out(web, monkeypatch):
+    web.c.post("/api/admin/team", json=BODY)
+    run_job(monkeypatch, web, "load_team_day", riyadh_today().isoformat(), pbx=ts.FakePbx(_day_rows()))
+    with web.S() as s:
+        c = s.scalars(select(Call).join(CallLeg).where(CallLeg.to_number == "604")).first() or \
+            s.scalars(select(Call).join(CallLeg).where(CallLeg.from_number == "604")).first()
+        cid = c.id
+        assert c.team == "customer_service"
+
+    def down(*a):
+        raise ConnectionError("redis")
+    object.__setattr__(web.cfg, "team_job", down)         # frozen config; a new one per test
+    assert web.c.delete("/api/admin/team/604").status_code == 200
+    with web.S() as s:
+        assert s.get(Call, cid).team is None
+
+
+@pytest.mark.shifts
+def test_an_added_extension_later_copied_into_the_files(web):
+    """The files win; hours saved on the page after that must really apply, not only look saved."""
+    def row():
+        return next(x for x in web.c.get("/api/admin/team").json()["rows"] if x["ext"] == "119")
+    file_hours = row()["hours"]
+    with web.S() as s:
+        s.add(TeamExtension(ext="119", team="customer_service", joined=date(2026, 12, 1), hours=HOURS))
+        s.commit()
+    roster.clear()
+    assert row()["hours"] == file_hours and not row()["changed"]
+    new = {**file_hours, "start": "12:00"}
+    assert web.c.put("/api/admin/team/119/hours", json=new).status_code == 200
+    assert row()["hours"] == new and shifts.rules().shifts["119"].start.hour == 12
+    with web.S() as s:
+        assert s.get(TeamExtension, "119").team is None
 
 
 def test_refusal_names_the_wrong_box(web):

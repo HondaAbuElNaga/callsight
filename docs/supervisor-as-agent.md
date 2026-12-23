@@ -38,7 +38,7 @@ this part.
 
 ### Part 2: give him a shift and a start day (config + small code)
 
-`config/shifts.yaml`:
+`config/shifts.yaml` (hours changed later on the admin page, «تعديل المواعيد», win over this file):
 
 ```yaml
 shifts:

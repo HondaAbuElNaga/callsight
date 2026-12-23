@@ -18,7 +18,7 @@ export function TeamPanel({ team, run, error }: Props) {
   const [ext, setExt] = useState("");
   const [name, setName] = useState(team.hours_team);
   const [hours, setHours] = useState<TeamHours>(EMPTY);
-  const [edit, setEdit] = useState<{ ext: string; hours: TeamHours } | null>(null);
+  const [edit, setEdit] = useState<{ ext: string; since: string | null; hours: TeamHours } | null>(null);
   const [note, setNote] = useState("");
   const [failed, setFailed] = useState(false);   // the last action here was refused: show why here, not only at the page top
   // the chosen extension can leave the list after a refresh
@@ -45,8 +45,9 @@ export function TeamPanel({ team, run, error }: Props) {
       + "الخطوة التالية: أنشئ حساب الموظف من «مستخدم جديد».";
     });
   };
+  const rejudged = (since: string | null) => `ستُحسب المكالمات الفائتة والنماذج ونسبة الأداء من جديد بهذه المواعيد لكل الأيام${since ? ` منذ ${since}` : " السابقة"}، وليس من اليوم فقط. التقارير المحفوظة سابقًا لا تتغير.`;
   const saveHours = () => {
-    if (!edit || !window.confirm(`تغيير مواعيد ${edit.ext}؟ يسري التغيير على الأيام السابقة أيضًا، فقد تتغير نسبة أدائه فيها.`)) return;
+    if (!edit || !window.confirm(`تغيير مواعيد ${edit.ext}؟ ${rejudged(edit.since)}`)) return;
     say(async () => {
       await api.saveTeamHours(edit.ext, edit.hours);
       setEdit(null);
@@ -68,11 +69,11 @@ export function TeamPanel({ team, run, error }: Props) {
           <tr key={r.ext}>
             <td className="num">{r.ext}</td><td>{r.name || "–"}</td><td>{label(r.team)}</td>
             <td className="num nowrap">{r.joined ?? "–"}</td>
-            <td className="nowrap">{r.hours ? <>من {r.hours.start} إلى {r.hours.day_end}<br />
-              <span className="muted small">الفائتة حتى {r.hours.missed_until}، النماذج حتى {r.hours.form_due}</span></> : "–"}</td>
+            <td className="nowrap">{r.hours ? <>البداية {r.hours.start}، مكالمات اليوم حتى {r.hours.day_end}<br />
+              <span className="muted small">الفائتة تُحتسب حتى {r.hours.missed_until}، النماذج حتى {r.hours.form_due}{r.changed && " (عُدّلت من هذه الصفحة)"}</span></> : "–"}</td>
             <td>{r.hours?.days_off.map((d) => DAY_LABEL[d] ?? d).join("، ") || "–"}</td>
             <td>
-              {r.can_edit && <button className="link" onClick={() => setEdit({ ext: r.ext, hours: r.hours ?? EMPTY })}>تعديل المواعيد</button>}
+              {r.can_edit && <button className="link" onClick={() => setEdit({ ext: r.ext, since: r.hours_since, hours: r.hours ?? EMPTY })}>تعديل المواعيد</button>}
               {r.today && <button className="link" onClick={() => say(async () => { await api.loadTeamToday(r.ext); return "طُلب تحميل مكالمات اليوم."; })}>تحميل مكالمات اليوم</button>}
               {r.today && <button className="link" onClick={() => undo(r)}>تراجع عن الإضافة</button>}
               {!r.can_edit && !r.page && <span className="muted small">بلا مواعيد</span>}
@@ -86,7 +87,7 @@ export function TeamPanel({ team, run, error }: Props) {
           <h3>مواعيد {edit.ext}</h3>
           <HoursFields value={edit.hours} onChange={(h) => setEdit({ ...edit, hours: h })} />
           {failed && message}
-          <p className="muted small">التعديل يسري على الأيام السابقة أيضًا، فقد تتغير مؤشراتها.</p>
+          <p className="muted small">{rejudged(edit.since)}</p>
           <div className="filter-actions">
             <button className="primary" disabled={!full(edit.hours)}>حفظ المواعيد</button>
             <button type="button" onClick={() => setEdit(null)}>إلغاء</button>
@@ -141,7 +142,7 @@ function HoursFields({ value, onChange }: { value: TeamHours; onChange: (h: Team
         <label key={k}>{text} <input type="time" value={value[k]} onChange={(e) => onChange({ ...value, [k]: e.target.value })} /></label>
       ))}
     </div>
-    <p className="muted small">«آخر وقت لمكالمات اليوم» ليس موعد الانصراف: نموذج المكالمة التي تأتي بعده يُطلب في يوم العمل التالي.</p>
+    <p className="muted small">«آخر وقت لمكالمات اليوم» ليس موعد الانصراف: نموذج المكالمة التي تأتي بعده يُطلب في يوم العمل التالي، ومعاودة الاتصال بالفائتة تُحتسب إذا تمت قبله.</p>
     <p className="small days">أيام راحته (الجمعة إجازة للجميع):{" "}
       {DAYS.filter(([d]) => d !== "friday").map(([d, text]) => (
         <label key={d}><input type="checkbox" checked={value.days_off.includes(d)} onChange={() => toggle(d)} /> {text}{" "}</label>

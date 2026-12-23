@@ -389,7 +389,7 @@ export interface AppUserRow {
 export interface TeamHours { start: string; day_end: string; missed_until: string; form_due: string; days_off: string[] }
 export interface TeamRow {
   ext: string; name: string; team: string; page: boolean; joined: string | null; hours: TeamHours | null; today: boolean;
-  can_edit: boolean;
+  can_edit: boolean; changed: boolean; hours_since: string | null;
 }
 export interface TeamPage {
   rows: TeamRow[]; phones: { ext: string; name: string }[]; teams: string[]; hours_team: string;

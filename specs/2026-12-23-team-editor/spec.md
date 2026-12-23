@@ -19,11 +19,12 @@ login there. No file edit, no deploy, no restart.
   would lower past KPI of the other employees, hide open forms and drop retention protection. When somebody leaves,
   the admin disables the login (already on the page). A real "left the team on" date is a later feature.
 - Giving a used extension to another person: an agent sees every saved call of the extension.
-- New teams or queues (names are fixed in the KPI and PDF code); changing 104, 119, 114, 116 on the page.
+- New teams or queues (names are fixed in the KPI and PDF code); changing 104, 119, 114, 116 on the page
+  (their hours: added by part 2).
 - Team holidays; the «اسأل المشرف» extension (114); a start day other than today.
 
 ## Requirements
-1. **List:** extension, name, team, start day, hours, days off, source (file or page). File rows are read-only.
+1. **List:** extension, name, team, start day, hours, days off, source (file or page). File rows are read-only (hours: see part 2).
 2. **Add:** picked from the phone-system list (table `agent`, with names). A button asks the worker to refresh that
    list (max once per 2 minutes); the page shows the time of the last good refresh.
 3. **Refused:** not in the phone system, already in a team, a queue number, unknown team, a branch supervisor's
@@ -50,7 +51,7 @@ login there. No file edit, no deploy, no restart.
 - [x] Every refusal of requirement 3, wrong hours, a second add (409).
 - [x] A 604 call from today, below the ingest cursor, is loaded; yesterday's is not.
 - [x] 604 before its start day: no form, no missed call; after it: both. Its hours are used in the KPI %.
-- [x] Changing hours works, is logged old -> new; a file extension is refused.
+- [x] Changing hours works, is logged old -> new (file extensions too since part 2).
 - [x] Undo works on the same day; refused the next day, with a login, or with a saved form.
 - [x] An agent login on 114 is refused while its supervisor is active.
 - [x] The live service shows a 604 call after the list changes, with no restart; a missing or bad key keeps the last list.
@@ -63,8 +64,14 @@ login there. No file edit, no deploy, no restart.
 - «تعديل المواعيد» works for every customer-service extension, also the ones from the config files. The new hours are a
   `team_extension` row without a team (migration 0035) and win over `shifts.yaml`; saving the file's own hours again
   removes the row. Such a row never puts an extension into a team. Team, start day and undo of file extensions stay
-  read-only; 116 has no hours. A confirm says that past days change too.
+  read-only; 116 has no hours. The confirm says from which day the KPI is judged again (`from` of shifts.yaml, or the
+  start day) and that saved reports keep their numbers. The list shows the hours really used and marks changed ones.
+- Known limit: new hours have no "valid from" date, so a real change of shift also re-judges the past days.
 - The box «نهاية اليوم» is now «آخر وقت لمكالمات اليوم»; a refusal names the wrong box with its time.
+
+- Review (3 agents, nothing critical / high): fixed: hours of an extension added here and later copied into the files
+  looked saved but were not used; vague confirm; names in the table, help line and KPI note; rollback steps; missing
+  tests. Not taken: the small race when Redis is down at the moment of undo.
 
 ## Technical approach
 - `./config` is read-only in every container. New table `team_extension` (migration 0034). YAML = base, table =
@@ -78,8 +85,8 @@ login there. No file edit, no deploy, no restart.
   `live` checks the values and always adds them to the YAML list, never replaces it and never "show every call".
 - `sync_agents` reads the team list after the slow PBX calls.
 - The load task runs on the `ingest` queue (one at a time, after a running ingest).
-- **Rollback:** keep the 0034 file (the table is harmless); copy page-added extensions into the YAML files before old
-  code runs, then `backfill`.
+- **Rollback:** keep the 0034 + 0035 files (the table is harmless). Before older code runs: copy page-added extensions
+  and hours changed on the page into the YAML files, delete the rows without a team, then `backfill`.
 
 ## Plan review (2026-12-23, 3 agents: correctness, security/operations, accuracy)
 Accepted: stop / turn on again cut; start day fixed to today with an exact load window; cache design; injectable reader;
