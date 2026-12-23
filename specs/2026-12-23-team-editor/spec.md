@@ -1,6 +1,6 @@
 # Add an employee extension from the admin page (2026-12-23)
 
-Status: built and reviewed, not live yet; approved (user 2026-12-23: "review the plan by 3 sub agents and solve any error, then go ahead")
+Status: done, LIVE 2026-12-23 (863e66c); approved (user 2026-12-23: "review the plan by 3 sub agents and solve any error, then go ahead")
 
 User's request (2026-12-23): creating an agent login for 604 failed with "extension '604' is not a team extension in
 teams.yaml". The user wants to do this from the admin page, not by editing files.
